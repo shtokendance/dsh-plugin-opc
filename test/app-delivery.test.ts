@@ -112,6 +112,32 @@ test('host rejects changes to the confirmed container port', async () => {
     status: 'analyzing', events: [] }, tmpdir(), proposal(url), new AbortController().signal), /容器端口/)
 })
 
+test('host fetches application resource metrics from the authenticated Platform endpoint', async () => {
+  const metrics = { app_slug: 'hrs', available: true, replicas_running: 1 }
+  const requests: Array<{ method?: string; url?: string; authorization?: string }> = []
+  const server = createServer((req, res) => {
+    requests.push({ method: req.method, url: req.url, authorization: req.headers.authorization })
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(metrics))
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const address = server.address()
+    assert.ok(address && typeof address === 'object')
+    const contexts = new ContextStore()
+    contexts.replace({ issuer: 'https://example.test', subject: 'alice', tenant: 'one', spaces: ['one'], generation: 1 })
+    const core = { auth: {
+      contexts, http: { base: new URL(`http://127.0.0.1:${address.port}`) }, token: async () => 'fixture-token',
+    } } as unknown as OpcCore
+    const delivery = new AppDelivery(core, tmpdir(), { read: async () => ({}), write: async () => {} })
+
+    assert.deepEqual(await delivery.metrics('hrs', contexts.applicationContextId!), metrics)
+    assert.deepEqual(requests, [{ method: 'GET', url: '/integration/v1/apps/hrs/metrics', authorization: 'Bearer fixture-token' }])
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  }
+})
+
 test('runtime assessment waits for an AI-selected HTTP status on the application address', async () => {
   const delivery = new AppDelivery({} as OpcCore, tmpdir(), { async read() { return {} }, async write() {} })
   delivery.platform = async () => ({ status: 'runtime_ready', version: 1 })
