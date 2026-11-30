@@ -128,8 +128,9 @@ test('application task reminders follow the deployed upgrade targets', async t =
     }
   })
 
-  await t.test('the model provider picker alone determines whether to reuse the conversation', async () => {
-    const page = await openPanel(liveCatalog, 'no-linked-job')
+  await t.test('the model provider picker can reuse an ordinary WorkOPC conversation', async () => {
+    const sessionId = 'session-aadc3eaa-feeb-4e52-993d-8c172a95d019'
+    const page = await openPanel(liveCatalog, 'no-linked-job', sessionId)
     try {
       await page.getByRole('button', { name: '新建应用', exact: true }).click()
       await page.getByLabel('应用名称', { exact: false }).fill('Fixture app')
@@ -139,7 +140,7 @@ test('application task reminders follow the deployed upgrade targets', async t =
       assert.equal(await provider.locator('option:checked').textContent(), '沿用当前会话')
       await page.getByRole('button', { name: '创建并开始 AI 分析' }).click()
       await page.waitForFunction(() => window.submitted?.keepCurrentSession === true)
-      assert.equal(await page.evaluate(() => window.submitted.session), 'aadc3eaa-feeb-4e52-993d-8c172a95d019')
+      assert.equal(await page.evaluate(() => window.submitted.session), sessionId)
       assert.equal(await page.evaluate(() => window.submitted.modelSelection), undefined)
       await page.getByRole('dialog').filter({ hasText: 'fixture import stopped' })
         .getByRole('button', { name: '关闭', exact: true }).first().click()
@@ -158,6 +159,17 @@ test('application task reminders follow the deployed upgrade targets', async t =
       await page.getByRole('button', { name: '创建并开始 AI 分析' }).click()
       await page.waitForFunction(() => window.submitted?.keepCurrentSession === true)
       assert.equal(await page.evaluate(() => window.submitted.modelSelection), undefined)
+    } finally {
+      await page.close()
+    }
+  })
+
+  await t.test('an existing deployment conversation can also be reused', async () => {
+    const page = await openPanel(liveCatalog, 'no-linked-job', 'aadc3eaa-feeb-4e52-993d-8c172a95d019')
+    try {
+      await page.getByRole('button', { name: '新建应用', exact: true }).click()
+      const provider = page.getByLabel('会话与模型提供商')
+      assert.equal(await provider.locator('option:checked').textContent(), '沿用当前会话')
     } finally {
       await page.close()
     }

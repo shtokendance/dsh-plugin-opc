@@ -361,7 +361,7 @@ test('analysis replies preserve the bound task and only a complete proposal is b
   const delivery = new AppDelivery(core, home, { async read() { return {} }, async write() {} })
   const expected = contexts.applicationContextId!
   const url = 'http://127.0.0.1:8080'
-  const analysisSessionId = 'aadc3eaa-feeb-4e52-993d-8c172a95d019'
+  const analysisSessionId = 'session-aadc3eaa-feeb-4e52-993d-8c172a95d019'
   const allowReply = Promise.withResolvers<void>()
   const question = '保留现在使用的数据源吗？'
   let id: string | undefined

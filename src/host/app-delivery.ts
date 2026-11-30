@@ -8,6 +8,7 @@ import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { isDeliveryConversationId } from '../delivery-conversation.ts'
 import { followsDeploymentAttempt, isBuildTimeout, type DeploymentAttemptProgress } from '../deployment-attempt.ts'
 import type { OpcCore } from './core.ts'
 import { identityHash } from './context.ts'
@@ -630,7 +631,7 @@ export class AppDelivery {
   }
   async getJobByAnalysisSession(sessionId: string, expected: string) {
     const scope = this.scope(expected)
-    if (!/^[a-f0-9-]{36}$/.test(sessionId)) return null
+    if (!isDeliveryConversationId(sessionId)) return null
     const jobs = await Promise.all((await this.localJobIds(scope.directory)).map(id =>
       this.open(scope.directory, id).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== 'ENOENT') throw error
@@ -851,7 +852,7 @@ export class AppDelivery {
   async create(input: AppDocument, session: string, expected: string) {
     if (input.keepCurrentSession !== true) return this.createDeliveryJob(input, session, expected)
     const scope = this.scope(expected)
-    if (!/^[a-f0-9-]{36}$/.test(session)) throw new Error('请先打开要沿用的会话')
+    if (!isDeliveryConversationId(session)) throw new Error('请先打开要沿用的会话')
     return this.exclusive(`session:${session}`, async () => {
       const ids = await this.localJobIds(scope.directory)
       let replacement: { root: string; job: DeliveryJob } | undefined

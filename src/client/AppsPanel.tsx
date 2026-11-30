@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { isDeliveryConversationId } from '../delivery-conversation.ts'
 import { followsDeploymentAttempt, isBuildTimeout, type DeploymentAttemptProgress } from '../deployment-attempt.ts'
 import type {
   AppConfigItem,
@@ -519,7 +520,7 @@ export function AppsPanel({
   const [viewMode, setViewMode] = useState<ViewMode>('list')
   const [linkedJob, setLinkedJob] = useState<AppDeliveryJob | null>(null)
   const [historyJob, setHistoryJob] = useState<AppDeliveryJob | null>(null)
-  const canReuseSession = /^[a-f0-9-]{36}$/.test(sessionId)
+  const canReuseSession = isDeliveryConversationId(sessionId)
   const analysisViewActive = useRef(false)
   useEffect(() => {
     analysisViewActive.current = active && viewMode === 'wizard'
