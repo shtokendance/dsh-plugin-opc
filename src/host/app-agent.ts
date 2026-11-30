@@ -137,6 +137,35 @@ function readCurrentProposal(proposal: AppDocument | undefined, path = '', start
 export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
   const sessions = new Map<string, AnalysisSession>()
   const borrowedSessions = new Set<string>()
+  ctx.on('agent/pre-step', async ({ agent, messages, signal }, next) => {
+    const context = delivery.core.auth.contexts.applicationContextId
+    const session = String(agent.session.id)
+    if (!context || borrowedSessions.has(session) || messages.length !== 1) return next()
+    const message = messages[0]!
+    if (message.source.kind !== 'user' || !('rpcId' in message.source) ||
+        message.content.some(part => part.type !== 'text')) return next()
+    const text = message.content.map(part => part.type === 'text' ? part.text : '').join('\n').trim()
+    if (!/^(?:请)?继续(?:(?:准备|分析|改造)(?:这个应用|应用)?|这次(?:应用)?改造)?[。！!]?$/u.test(text)) return next()
+
+    const job = await delivery.getJobByAnalysisSession(session, context).catch(() => null)
+    if (!job || job.analysisSessionId !== session || job.superseded || job.assessmentPending ||
+        sessions.get(job.id)?.round ||
+        !(job.status === 'cancelled' && !job.published ||
+          job.status === 'failed' && (job.failureStage === 'analysis' || job.failureStage === 'preparation'))) return next()
+    signal.throwIfAborted()
+    void agent.whenIdle().then(async () => {
+      if (signal.aborted || ctx.agents.get(agent.session.id) !== agent ||
+          delivery.core.auth.contexts.applicationContextId !== context) return
+      await delivery.startAnalysis(job.id, '', context, undefined, {
+        mode: 'resume',
+        fromChat: true,
+        onChatReady: () => {
+          if (sessions.get(job.id)?.round) agent.followup(message)
+        },
+      })
+    }).catch(() => {})
+    return { kind: 'reject' }
+  })
   delivery.validateSessionReuse = session => {
     const agent = ctx.agents.get(session as never)
     if (!agent) throw new Error('请打开要沿用的会话，或选择新建部署会话')
@@ -290,7 +319,9 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
 
   delivery.analyze = async (job, root, feedback, signal, onSessionReady, fromChat, assessment) => {
     const parent = ctx.agents.get(job.session as never)
-    const selection = deliveryAgentOptions(job) ??
+    const currentAgent = fromChat && job.analysisSessionId ? ctx.agents.get(job.analysisSessionId as never) : undefined
+    const chatSelection = currentAgent?.model.current() ?? currentAgent?.session.requestHeader()?.config
+    const selection = chatSelection ?? deliveryAgentOptions(job) ??
       (!job.analysisSessionId || job.keepCurrentSession ? parent?.model.current() ?? parent?.session.requestHeader()?.config : undefined)
     if (!selection && !job.analysisSessionId) throw new Error('请在当前会话选择此次应用交付使用的 AI 模型')
     const appCtxId = delivery.core.auth.contexts.applicationContextId!
@@ -364,7 +395,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
         draftFileChanges = Object.values(draftsRaw).map((c: any) => ({ id: c?.id, path: c?.path, reason: c?.reason }))
       }
     } catch { /* no staged draft files yet */ }
-    const agentOptions = selection
+    const agentOptions = selection && !chatSelection
       ? { provider: selection.provider, model: selection.model, reasoningEffort: selection.reasoningEffort }
       : undefined
     const live = getSession(job.id, appCtxId)
@@ -697,7 +728,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
       setDeadline(ANALYSIS_TIMEOUT_MS)
       const session = analysis.agent.session
       const selectedModel = selection ?? analysis.agent.model?.current() ?? session.requestHeader?.()?.config
-      if (!job.modelSelection && selectedModel) {
+      if (selectedModel && (!job.modelSelection || chatSelection)) {
         job.modelSelection = { provider: selectedModel.provider, model: selectedModel.model, reasoningEffort: selectedModel.reasoningEffort }
       }
       const titles = ctx.get('sessionTitle')

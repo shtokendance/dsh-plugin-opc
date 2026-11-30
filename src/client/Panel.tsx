@@ -1111,6 +1111,10 @@ export function Panel({ api, sessionId, requestedPage, navigationRevision, visib
     setKind(page)
     if (page === 'apps') setAppsOpened(true)
   }, [])
+  const choosePage = useCallback((page: PanelKind) => {
+    prepareAnalysisNavigation?.dismissAutomaticNavigation(sessionId)
+    selectPage(page)
+  }, [prepareAnalysisNavigation, selectPage, sessionId])
 
   useEffect(() => {
     if (requestedPage) selectPage(requestedPage)
@@ -1195,7 +1199,7 @@ export function Panel({ api, sessionId, requestedPage, navigationRevision, visib
   return <section className="opc-panel">
     <style>{css + workbenchStyles + paginationStyles + mcpDetailStyles}</style>
     <header className="opc-header-bar">
-      <WorkbenchNavigation kind={kind} onSelect={selectPage} />
+      <WorkbenchNavigation kind={kind} onSelect={choosePage} />
       <div className="header-actions">
         {state.signedIn && context && <>
           {!hideHeaderAccount && (
@@ -1219,7 +1223,10 @@ export function Panel({ api, sessionId, requestedPage, navigationRevision, visib
         <button
           type="button"
           className="btn-header"
-          onClick={() => setShowSettings(prev => !prev)}
+          onClick={() => {
+            prepareAnalysisNavigation?.dismissAutomaticNavigation(sessionId)
+            setShowSettings(prev => !prev)
+          }}
           title={showSettings ? t("panel.backToWorkbench") : t("panel.opcSettings")}
         >
           {showSettings ? t("panel.back") : t("panel.settings")}
@@ -1312,7 +1319,7 @@ export function Panel({ api, sessionId, requestedPage, navigationRevision, visib
         </div>
       </div>
     ) : <main className={kind === 'apps' ? 'opc-panel-main opc-panel-main-apps' : 'opc-panel-main'}>
-      {kind === 'home' && <WorkbenchHome onSelect={selectPage} api={api} visible={visible} onOpenPluginDetail={onOpenPluginDetail} />}
+      {kind === 'home' && <WorkbenchHome onSelect={choosePage} api={api} visible={visible} onOpenPluginDetail={onOpenPluginDetail} />}
       {/* Apps View */}
       {appsOpened && appContextId && (
         <div className="opc-workbench-apps" hidden={kind !== 'apps'}>

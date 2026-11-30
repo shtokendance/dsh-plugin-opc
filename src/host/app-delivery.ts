@@ -642,7 +642,22 @@ export class AppDelivery {
       .sort((a, b) => Number(this.occupiesSession(b.job)) - Number(this.occupiesSession(a.job)) ||
         (b.job.createdAt ?? 0) - (a.job.createdAt ?? 0) || a.job.id.localeCompare(b.job.id))
     const match = matches[0]
-    return match ? this.getJob(match.job.id, expected) : null
+    if (!match) return null
+    const view = await this.getJob(match.job.id, expected)
+    const job = match.job
+    if (view.analysisSessionId !== sessionId || view.superseded || !view.requestId ||
+        view.requestId !== job.requestId || !['publishing', 'building', 'verifying'].includes(view.status)) return view
+    const receipt = await this.platform(`/${view.slug}/requests/${view.requestId}`, expected, { signal: AbortSignal.timeout(2500) })
+      .then((receipt: AppDocument) => {
+        if (receipt.request_id !== view.requestId) return undefined
+        checkPublishReceipt(job, receipt)
+        return receipt
+      }).catch(() => undefined)
+    scope.assertCurrent()
+    if (receipt?.status === 'running') {
+      return { ...view, deploymentProgress: { ...receipt.progress, phase: 'succeeded' as const } }
+    }
+    return receipt?.progress ? { ...view, deploymentProgress: receipt.progress as DeploymentAttemptProgress } : view
   }
   private belongsToSession(job: DeliveryJob, session: string) {
     return job.analysisSessionId === session || Boolean(job.analysisSessions?.includes(session))
