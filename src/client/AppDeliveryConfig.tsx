@@ -48,7 +48,8 @@ export const configName = (item: AppConfigItem, locale: ClientLocale = 'zh') =>
   item.key ||
   translate(locale, "apps.config.newConfig")
 
-function resourceField(item: AppConfigItem, resource: ResourceSummary) {
+function resourceField(item: AppConfigItem | undefined, resource: ResourceSummary) {
+  if (!item) return undefined
   if (item.resource_key && resource.env_keys?.includes(item.resource_key)) return item.resource_key
   return resource.env_keys?.includes(item.key) ? item.key : undefined
 }
@@ -221,13 +222,15 @@ export function AppDeliveryConfig({
       ? configs.filter(config => config.resource_id === connection?.id ||
           originals.some(row => row.key === config.key && row.resource_id === originalResource?.id && row.resource_id))
       : [item]
+    const bindingField = (config: AppConfigItem, resource: ResourceSummary) =>
+      resourceField(config, resource) ?? resourceField(originals.find(row => row.key === config.key), resource)
     const candidates = isPortLocked
       ? []
       : resources.filter(
           r =>
             (!groupedConnection(connection) || connectionType(connection) === connectionType(r)) &&
             matches(original || item, r) &&
-            group.every(config => resourceField(config, r)) &&
+            group.every(config => bindingField(config, r)) &&
             (r.type !== 'minio-app-storage' || configs.some(config => config.resource_id === r.id)),
         )
     const status = getStatus(item, original, selected)
@@ -245,13 +248,32 @@ export function AppDeliveryConfig({
       (item.value_source === 'configured' && item.has_value) ||
       (item.value_source === 'original' && original?.has_original_value)
     ))
-    const portValue = isPortLocked ? String(lockedPort) : item.value
-    const canEditRuntimeValue = runtimeEditableKeys?.has(item.key)
+    const isBound = Boolean(item.resource_id)
+    const valueReadOnly = isPortLocked || (onlineRuntime ? !runtimeEditableKeys.has(item.key) : readOnly && isBound)
     const boundValue = (config: AppConfigItem) => {
       if (onlineRuntime && config.effective_value !== undefined) return config.effective_value
       const resource = resources.find(r => r.id === config.resource_id)
       const preview = resource?.env_preview?.[config.resource_key || config.key]
       return preview && preview !== '[REDACTED]' ? preview : config.effective_value ?? ''
+    }
+    const effectiveValue = isPortLocked
+      ? String(lockedPort)
+      : isBound ? boundValue(item) : onlineRuntime ? item.effective_value ?? item.value : item.value
+    const changeValue = (value: string) => {
+      onChange(configs.map((config, i) => {
+        if (i !== index && (onlineRuntime || !isBound || config.resource_id !== item.resource_id || !group.includes(config))) {
+          return config
+        }
+        return {
+          ...config,
+          value: i === index ? value : boundValue(config),
+          effective_value: undefined,
+          resource_id: undefined,
+          resource_key: undefined,
+          local_connection_confirmed: false,
+          value_source: 'manual',
+        }
+      }))
     }
 
     return (
@@ -316,7 +338,7 @@ export function AppDeliveryConfig({
           {keyIssue && <p id={issueId} className="oa-config-field-warning oa-config-key-warning">{keyIssue.message}</p>}
         </header>
 
-        <div className="oa-grid-2" style={{ gap: 10, fontSize: 12 }}>
+        <div className="oa-grid-2 oa-cfg-values">
           <div className="oa-field">
             <div className="oa-cfg-col-label">
               <span>{t("apps.config.appDefault")}</span>
@@ -327,95 +349,47 @@ export function AppDeliveryConfig({
               readOnly
               value={leftValue}
               title={leftValue}
-              className="oa-input oa-mono oa-cfg-readonly"
+              className="oa-input oa-mono oa-cfg-value-input"
             />
           </div>
 
           <div className="oa-field">
             <div className="oa-cfg-col-label">
-              <span style={{ fontWeight: 600, color: 'var(--oa-ink)' }}>{t("apps.config.effectiveValue")}</span>
-              {selected && !readOnly && (
-                <button
-                  type="button"
-                  className="oa-btn-link"
-                  onClick={() =>
-                    onChange(configs.map(config => group.includes(config) ? {
-                      ...config, value: boundValue(config), resource_id: undefined, resource_key: undefined, effective_value: undefined,
-                      value_source: 'manual',
-                    } : config))
-                  }
-                >
-                  {group.length > 1 ? t("apps.config.manualInputForGroup") : t("apps.config.manualInput")}
-                </button>
-              )}
+              <span className="oa-cfg-effective-label">{t("apps.config.effectiveValue")}</span>
             </div>
-
-            {isPortLocked ? (
-              <div className="oa-cfg-input-wrap">
-                <input
-                  aria-label={t("apps.config.value", { key: item.key })}
-                  {...valueIssueProps}
-                  readOnly
-                  value={portValue}
-                  className="oa-input oa-mono oa-cfg-readonly"
-                />
-              </div>
-            ) : (selected || (onlineRuntime && item.resource_id)) && !canEditRuntimeValue ? (
-              <input
-                aria-label={t("apps.config.value", { key: item.key })}
-                {...valueIssueProps}
-                readOnly
-                value={boundValue(item)}
-                placeholder={t("apps.config.injectedBy", { name: selected?.name || item.source_label || item.resource_id || '', key: item.resource_key || item.key })}
-                className="oa-input oa-cfg-readonly"
-                style={{ color: 'var(--oa-accent)' }}
-              />
-            ) : (
-              <div className="oa-cfg-input-wrap">
-                <input
-                  aria-label={t("apps.config.value", { key: item.key || t("apps.config.newItem") })}
-                  {...valueIssueProps}
-                  type="text"
-                  disabled={!onlineRuntime && readOnly}
-                  readOnly={onlineRuntime && !canEditRuntimeValue}
-                  value={onlineRuntime ? item.effective_value ?? item.value : item.value}
-                  placeholder={
-                    onlineRuntime
-                      ? item.required ? t("apps.config.enterValue") : t("apps.config.optional")
-                      : item.value_source === 'generated'
+            <input
+              aria-label={t("apps.config.value", { key: item.key || t("apps.config.newItem") })}
+              {...valueIssueProps}
+              type="text"
+              disabled={!onlineRuntime && readOnly && !valueReadOnly}
+              readOnly={valueReadOnly}
+              value={effectiveValue}
+              placeholder={
+                isBound
+                  ? t("apps.config.injectedBy", { name: selected?.name || item.source_label || item.resource_id || '', key: item.resource_key || item.key })
+                  : onlineRuntime
+                    ? item.required ? t("apps.config.enterValue") : t("apps.config.optional")
+                    : item.value_source === 'generated'
                       ? t("apps.config.generatedEnterNewValueToReplace")
                       : hasOriginalSecret
-                      ? t("apps.config.leaveEmptyToKeepOriginalEnter")
-                      : original?.app_default
-                        ? t("apps.config.leaveEmptyForDefaultOrEnter", { val: original.app_default })
-                        : item.required
-                          ? t("apps.config.enterValue")
-                          : t("apps.config.optionalLeaveEmptyToOmit")
-                  }
-                  className={`oa-input oa-mono${onlineRuntime && !canEditRuntimeValue ? ' oa-cfg-readonly' : ''}`}
-                  style={{ minHeight: 34, padding: '6px 10px', fontSize: 12 }}
-                  onChange={e =>
-                    update(index, {
-                      ...item,
-                      value: e.target.value,
-                      effective_value: undefined,
-                      resource_id: undefined,
-                      resource_key: undefined,
-                      local_connection_confirmed: false,
-                      value_source: 'manual',
-                    })
-                  }
-                />
-              </div>
-            )}
-            {valueIssue && (
-              <p id={issueId} className="oa-config-field-warning">
-                {valueIssue.kind === 'required' && candidates.length > 0
-                  ? t("apps.config.orSelectAnAvailableResourceBelow", { msg: valueIssue.message })
-                  : valueIssue.message}
-              </p>
-            )}
+                        ? t("apps.config.leaveEmptyToKeepOriginalEnter")
+                        : original?.app_default
+                          ? t("apps.config.leaveEmptyForDefaultOrEnter", { val: original.app_default })
+                          : item.required
+                            ? t("apps.config.enterValue")
+                            : t("apps.config.optionalLeaveEmptyToOmit")
+              }
+              className={`oa-input oa-mono oa-cfg-value-input${isBound ? ' oa-cfg-bound-value' : ''}`}
+              onChange={e => changeValue(e.target.value)}
+            />
           </div>
+          {valueIssue && (
+            <p id={issueId} className="oa-config-field-warning">
+              {valueIssue.kind === 'required' && candidates.length > 0
+                ? t("apps.config.orSelectAnAvailableResourceBelow", { msg: valueIssue.message })
+                : valueIssue.message}
+            </p>
+          )}
         </div>
 
         {bindWarning && (
@@ -490,7 +464,7 @@ export function AppDeliveryConfig({
                     }
                     onChange(configs.map(config => group.includes(config) ? {
                       ...config, value: '', effective_value: undefined, value_source: 'resource', resource_id: resource.id,
-                      resource_key: resourceField(config, resource),
+                      resource_key: bindingField(config, resource),
                     } : config))
                   }}
                 >
