@@ -272,6 +272,15 @@ test('deployment agent scopes instructions and tools by mode and reads confirmed
             verification: { targets: [{ id: 'record', kind: 'operation', operation: 'lookup', expected: '返回记录' }] },
           },
         })
+        if (!updating) {
+          const valid = candidate('initialize')
+          const { data_plan, ...contract } = valid.contract
+          await assert.rejects(submit.execute({ proposal: JSON.stringify({ data_plan }) }),
+            /data_plan.*顶层.*contract\.data_plan.*完整提案/)
+          await assert.rejects(submit.execute({ summary: '继续部署' }), /缺少.*contract.*完整提案/)
+          await assert.rejects(submit.execute({ proposal: JSON.stringify({ ...valid, contract }) }),
+            /缺少 contract\.data_plan\.strategy.*initialize/)
+        }
         await assert.rejects(submit.execute({ proposal: JSON.stringify(candidate(updating ? 'initialize' : 'postgres_copy')) }), /data_plan\.strategy/)
         const { readiness, ...withoutDecision } = candidate(options[0])
         await assert.rejects(submit.execute({ ...withoutDecision, changes: [] }), /readiness/)
