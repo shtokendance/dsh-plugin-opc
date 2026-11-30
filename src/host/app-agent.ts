@@ -348,7 +348,8 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
       ? `当前是${assessment.phase === 'build' ? '构建产物' : '运行版本'}验收阶段。先通过 opc_delivery_observe 读取事实，然后提交 opc_delivery_assess 结论。`
       : isRepair
       ? '沿用已确认方案，先用失败制品核实根因，只修复导致中断的问题。'
-      : previousPlan || job.analysisFailure ? '从已有方案、暂存文件与上次中断位置继续。只补本轮缺的内容。'
+      : previousPlan ? '从已有方案、暂存文件与上次中断位置继续。保留已确认内容，修正有误字段后提交完整提案。'
+        : job.analysisFailure ? '根据上次的校验反馈继续。尚无已通过校验的提案，沿用可用的暂存文件，补齐并提交完整提案。'
         : '按技能的三步完成本次应用改造。'
 
     const timeout = new AbortController()
@@ -592,7 +593,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
         return JSON.stringify(result)
       },
     }))
-    register(defineTool({ name: 'opc_delivery_submit', description: '小提案直接提交结构化字段。大提案用 opc_delivery_draft 分段保存，最后只传 draft_id。若已暂存文件，changes 可仅传 {id, path, reason, group}。',
+    register(defineTool({ name: 'opc_delivery_submit', description: '提交完整提案。结构化参数包含完整的 contract，数据计划放在 contract.data_plan。大提案用 opc_delivery_draft 分段保存，最后只传 draft_id。若已暂存文件，changes 可仅传 {id, path, reason, group}。',
       parameters: proposalParameters(port, portLocked, updating), output,
       async execute(args) {
         if (job.status !== 'analyzing') throw new Error('本轮已提交方案')
@@ -615,9 +616,13 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
             throw error
           }
           if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) throw new Error('提案必须是完整的 JSON 对象')
-          if (candidate && typeof candidate.contract === 'object' && candidate.contract !== null) {
-            candidate.contract = { ...candidate.contract, slug: job.slug, base_url: job.url }
+          if (Object.hasOwn(candidate, 'data_plan') && candidate.contract?.data_plan === undefined) {
+            throw new Error('data_plan 放在了提案顶层。请将它移到 contract.data_plan，并补齐 contract 后提交完整提案。')
           }
+          if (!candidate.contract || typeof candidate.contract !== 'object' || Array.isArray(candidate.contract)) {
+            throw new Error('缺少有效的 contract 对象。请补齐 schema_version、runtime、build_context 等必填字段，并提交完整提案。')
+          }
+          candidate.contract = { ...candidate.contract, slug: job.slug, base_url: job.url }
           candidate.delivery_format = 1
           candidate.config_format = 1
           candidate.verification_format = 1
@@ -625,7 +630,11 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
           const strategies = deliveryDataStrategies(updating)
           const waitingForDecision = candidate.unresolved?.length || candidate.contract?.unresolved?.length
           if ((strategy !== undefined || !waitingForDecision) && !strategies.includes(strategy)) {
-            throw new Error(`${updating ? '应用更新' : '首次部署'}的 data_plan.strategy 只允许 ${strategies.join('、')}`)
+            const allowed = strategies.join('、')
+            if (strategy == null || strategy === '') {
+              throw new Error(`缺少 contract.data_plan.strategy。请在完整 contract 的 data_plan 中填写 ${allowed}，并补齐 summary 和 recovery。`)
+            }
+            throw new Error(`${updating ? '应用更新' : '首次部署'}的 contract.data_plan.strategy 只允许 ${allowed}`)
           }
           const readiness = candidate.readiness
           if (!readiness || !['ready', 'blocked'].includes(readiness.outcome) ||
@@ -890,6 +899,8 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
         delivery.core.emit('change')
         prompt = invalidOutput && !assessment
           ? `${reason}。用 opc_delivery_draft 的 status 查看已保存的字段和下一段编号，继续分段暂存并在最后只提交 draft_id。若继续受限，减少每段内容。保留完整配置、接口和技能内容。`
+          : !assessment && !job.proposal
+            ? `尚无已通过校验的方案。沿用可用的暂存文件，按反馈补齐并提交完整提案：${reason}`
           : `先用 read_current_proposal 读取已接受的相关字段并保留完整方案，按以下反馈只修正需要改动的字段。需要补证据时只重读对应位置：${reason}`
       }
     } finally {
