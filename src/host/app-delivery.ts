@@ -38,6 +38,7 @@ export interface SourceSyncRecord {
 }
 export interface DeliveryJob {
   id: string; name: string; slug: string; url: string; session: string
+  reservationId?: string
   sourcePath?: string
   sourceSync?: SourceSyncRecord
   sourceSyncConflicts?: string[]
@@ -687,15 +688,23 @@ export class AppDelivery {
   private async assertCurrentDelivery(directory: string, job: DeliveryJob) {
     if (await this.hasSuccessfulReplacement(directory, job)) throw new Error('此交付已归入历史，请从当前应用发起升级')
   }
-  async checkSlug(slug: string, expected: string) {
+  async checkSlug(slug: string, expected: string, reservation?: { id: string; name: string }) {
     const trimmed = slug.trim()
     if (!/^[a-z][a-z0-9-]{2,39}$/.test(trimmed)) throw new Error('应用唯一标识需为 3–40 位小写字母、数字或连字符，且以字母开头')
-    const res = await this.platform('/check-slug', expected, { body: { slug: trimmed } })
+    const res = await this.platform('/check-slug', expected, { body: {
+      slug: trimmed, ...(reservation ? { reservation_id: reservation.id, name: reservation.name } : {}),
+    } })
     const configuredRoot = (this.options.appDomainRoot ?? '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '')
     if (configuredRoot && res?.slug) {
       res.app_url = `http://${res.slug}.${configuredRoot}`
     }
     return res
+  }
+  private async renewReservation(job: DeliveryJob, expected: string) {
+    if (!job.reservationId) return
+    await this.platform('/check-slug', expected, { body: {
+      slug: job.slug, reservation_id: job.reservationId, renew: true,
+    } })
   }
   async opcConfig(expected: string) {
     this.scope(expected)
@@ -862,6 +871,12 @@ export class AppDelivery {
     const result = await response.json().catch(() => { throw new AppRequestError(response.status, `应用接口 HTTP ${response.status}`) })
     if (!response.ok) throw new AppRequestError(response.status, result.error?.message ?? result.error ?? `应用接口 HTTP ${response.status}`,
       result.code ?? result.error?.code, result.blocking_request_id)
+    if (path === '/check-slug' && options.body && 'reservation_id' in (options.body as AppDocument)) {
+      const request = options.body as AppDocument
+      if (!request.release && result.available !== false && result.reservation_id !== request.reservation_id) {
+        throw new Error('平台未确认应用标识占用，请升级 Platform 后重试')
+      }
+    }
     return result
   }
   async create(input: AppDocument, session: string, expected: string) {
@@ -921,10 +936,13 @@ export class AppDelivery {
     const previous = previousRecord?.job
     if (previous && previous.slug !== input.slug) throw new Error('重新导入须保持原应用标识')
     const isUpgrade = Boolean(input.upgrade || previous?.upgrade || previous?.published)
+    const id = randomUUID()
+    let reservationId: string | undefined
     let reusedSource: string | undefined
     if (isUpgrade) {
       const existing = await this.platform('/' + input.slug, expected)
       if (!existing.can_manage) throw new Error('只有应用创建人或管理员可以升级此应用')
+      if (!(existing.current_version > 0)) reservationId = previous?.reservationId
       targetUrl = existing.app_url
       targetName = existing.name?.trim() || targetName
       if (input.container_port === undefined && Number.isInteger(existing.container_port) && existing.container_port >= 1 && existing.container_port <= 65535) {
@@ -949,14 +967,18 @@ export class AppDelivery {
         reusedSource = join(previousRecord.root, previous.revision, 'approved/source')
       }
     } else {
-      const reserved = await this.checkSlug(input.slug, expected)
+      reservationId = previous?.reservationId ??
+        (typeof input.reservationId === 'string' && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(input.reservationId)
+          ? input.reservationId : id)
+      const reserved = await this.checkSlug(input.slug, expected, { id: reservationId, name: targetName })
       if (!reserved.available) throw new Error('应用标识已被使用，请换一个标识；若需升级已有应用请选择升级')
       targetUrl = reserved.app_url
     }
     if (previous && previous.url !== targetUrl) throw new Error('重新导入须保持原应用地址')
     scope.assertCurrent()
     const job: DeliveryJob = {
-      id: randomUUID(),
+      id,
+      reservationId,
       name: targetName,
       slug: input.slug,
       url: targetUrl,
@@ -1002,7 +1024,16 @@ export class AppDelivery {
         scope.assertCurrent()
         job.status = 'draft'
         job.events.push(liveDirectory ? '已关联本机源码目录，改造方案确认后将自动同步回该目录' : '已复用历史发布版本源码副本（本次不会写回本机目录）')
-      } catch (error) { job.status = 'failed'; job.failureStage = 'import'; job.error = String(error) }
+      } catch (error) {
+        job.status = 'failed'
+        job.failureStage = 'import'
+        job.error = String(error)
+        if (reservationId && !previous?.reservationId && !isUpgrade) {
+          await this.platform('/check-slug', expected, { body: {
+            slug: job.slug, reservation_id: reservationId, release: true,
+          } }).catch(() => {})
+        }
+      }
       await this.save(root, job)
     })
     return this.public(job, root)
@@ -1119,6 +1150,7 @@ export class AppDelivery {
     if (session && !job.analysisSessionId && !job.analysisSessions?.includes(session)) job.session = session
     let trimmedFeedback: string
     try {
+      await this.renewReservation(job, expected)
       trimmedFeedback = feedback.slice(0, 20_000)
     } catch (error) {
       this.busy.delete(id)
@@ -1264,6 +1296,7 @@ export class AppDelivery {
     const scope = this.scope(expected)
     const { root, job } = await this.open(scope.directory, id)
     if (job.status !== 'ready') return null
+    await this.renewReservation(job, expected)
     const sourceConfiguration = await worker({ action: 'source_configuration', root, values_visible: true }, scope.signal)
     const dockerfile = job.dockerfileContent ?? ''
     const authored = job.proposal?.delivery_format === 1
@@ -1796,6 +1829,7 @@ export class AppDelivery {
     const form = new FormData()
     form.append('slug', job.slug)
     form.append('revision', revision)
+    if (job.reservationId) form.append('reservation_id', job.reservationId)
     for (const [name, field] of [['app.tar', 'app_tar'], ['skill.zip', 'skill_zip'], ['delivery.json', 'delivery_plan']]) {
       const bytes = await readFile(join(root, revision, 'bundle', name))
       if (hash(bytes) !== job.hashes?.[name]) throw new Error('待归档制品摘要发生变化')
@@ -1978,6 +2012,7 @@ export class AppDelivery {
     return this.exclusive(id, async () => {
       const { root, job } = await this.open(scope.directory, id)
       if (job.status !== 'ready' || !job.proposal || input.artifactHash !== fingerprint(job.hashes)) throw new Error('交付包已变化，请重新核对')
+      await this.renewReservation(job, expected)
       await worker({ action: 'validate_deployment_scope', root, proposal: job.proposal }, scope.signal)
       let config = await this.deploymentConfiguration(job, input, expected)
       if (job.proposal.config_format === 1) {
@@ -2062,6 +2097,7 @@ export class AppDelivery {
       for (const [key, value] of Object.entries({
         slug: job.slug,
         name: job.name,
+        ...(job.reservationId ? { reservation_id: job.reservationId } : {}),
         description: contract.description || job.description || '',
         container_port: String(contract.runtime.port),
         language: contract.runtime.language,
@@ -2719,7 +2755,7 @@ export class AppDelivery {
     if (!cleanId) throw new Error('无效备份 ID')
     return this.platform(`/backups/${encodeURIComponent(cleanId)}`, expected, { method: 'DELETE' })
   }
-  async deleteApp(slug: string, optionsOrPurge: boolean | { purgeVolumes?: boolean; exportMode?: string; backupId?: string }, expected: string) {
+  async deleteApp(slug: string, optionsOrPurge: boolean | { purgeVolumes?: boolean; exportMode?: string; backupId?: string; draftId?: string }, expected: string) {
     if (!/^[a-z][a-z0-9-]{2,39}$/.test(slug)) throw new Error('无效应用标识')
     const opts = typeof optionsOrPurge === 'boolean'
       ? { purgeVolumes: optionsOrPurge }
@@ -2728,10 +2764,25 @@ export class AppDelivery {
     if (opts.purgeVolumes) query.purge_volumes = 'true'
     if (opts.exportMode) query.export_mode = opts.exportMode
     if (opts.backupId) query.backup_id = opts.backupId
-    return this.platform(`/${slug}`, expected, {
+    if (opts.draftId) query.draft_id = opts.draftId
+    const result = await this.platform(`/${slug}`, expected, {
       method: 'DELETE',
       query: Object.keys(query).length ? query : undefined,
     })
+    if (result?.discarded_reservation_id) {
+      const scope = this.scope(expected)
+      for (const id of await this.localJobIds(scope.directory)) {
+        await this.exclusive(id, async () => {
+          const { root, job } = await this.open(scope.directory, id)
+          if (job.slug === slug && job.reservationId === result.discarded_reservation_id) {
+            job.superseded = true
+            job.confirmationToken = undefined
+            await this.save(root, job)
+          }
+        }).catch(() => {})
+      }
+    }
+    return result
   }
   async rollback(slug: string, targetVersion: number, reason: string, expected: string) {
     if (!/^[a-z][a-z0-9-]{2,39}$/.test(slug) || !Number.isInteger(targetVersion) || targetVersion <= 0) throw new Error('回滚参数无效')

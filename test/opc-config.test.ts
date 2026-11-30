@@ -175,7 +175,7 @@ test('Updating OPC config hot-reloads unified platform gateway, auth session, an
         if (url.pathname.endsWith('/apps/check-slug')) {
           const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
           res.writeHead(200, { 'Content-Type': 'application/json' })
-          res.end(JSON.stringify({ available: true, slug: body.slug, app_url: `http://${body.slug}.${tag}.internal` }))
+          res.end(JSON.stringify({ available: true, slug: body.slug, app_url: `http://${body.slug}.${tag}.internal`, reservation_id: body.reservation_id }))
           return
         }
         res.writeHead(200, { 'Content-Type': 'application/json' })

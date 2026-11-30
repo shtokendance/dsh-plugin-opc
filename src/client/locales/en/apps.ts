@@ -316,6 +316,7 @@ export const apps = {
   "apps.reviewPlan": "Review Plan",
   "apps.readyToPublish": "Ready to Publish",
   "apps.draft": "Draft",
+  "apps.continueDeployment": "Continue Deployment",
   "apps.apps": "Apps",
   "apps.signInToDeployTheApp": "Sign in to deploy. The app list is visible to all signed-in users.",
   "apps.backups": "Backups",

@@ -1277,6 +1277,7 @@ test('parity additions: opcConfig, checkSlug, getJob, skillPreview contract/sha2
     }) as unknown as OpcCore
 
     const calls: string[] = []
+    let reservationId: string | undefined
     let draftCountInAnalyze = -1
     const delivery = new AppDelivery(
       core,
@@ -1287,8 +1288,10 @@ test('parity additions: opcConfig, checkSlug, getJob, skillPreview contract/sha2
     delivery.platform = async (path, _ctx, opts) => {
       calls.push(path)
       if (path === '/check-slug') {
-        const slug = String((opts?.body as Record<string, unknown> | undefined)?.slug || '')
-        return { available: slug !== 'taken-app', slug, app_url: `http://${slug}.apps.corp.internal` }
+        const body = opts?.body as { slug?: string; reservation_id?: string } | undefined
+        const slug = body?.slug || ''
+        if (body?.reservation_id) reservationId = body.reservation_id
+        return { available: slug !== 'taken-app', slug, app_url: `http://${slug}.apps.corp.internal`, reservation_id: body?.reservation_id }
       }
       if (path === '/resources') return { resources: [] }
       if (path.startsWith('/taken-app')) return { slug: 'taken-app' }
@@ -1316,6 +1319,7 @@ test('parity additions: opcConfig, checkSlug, getJob, skillPreview contract/sha2
       expected,
     )
     assert.equal(created.port, 9090)
+    assert.equal(reservationId, created.id)
     assert.equal(created.url, 'http://fresh-app.apps.corp.internal')
     assert.equal(created.model, 'gpt-5')
     assert.equal(created.reasoning_effort, 'high')

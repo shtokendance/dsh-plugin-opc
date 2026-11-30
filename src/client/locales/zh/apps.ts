@@ -314,6 +314,7 @@ export const apps = {
   "apps.reviewPlan": "待核对改造方案",
   "apps.readyToPublish": "待配置与发布",
   "apps.draft": "草稿待分析",
+  "apps.continueDeployment": "继续办理",
   "apps.apps": "应用中心",
   "apps.signInToDeployTheApp": "企微登录即可部署。应用列表对所有已登录用户开放。",
   "apps.backups": "数据备份",

@@ -589,6 +589,7 @@ export function AppsPanel({
   const isSlugComposingRef = useRef(false)
   const sourcePathInputRef = useRef<HTMLInputElement>(null)
   const sourceSelection = useRef(0)
+  const reservationRequest = useRef<{ contextId: string; slug: string; id: string }>()
 
   // Step 2 Footer Bridge
   const [step2State, setStep2State] = useState<{ jobId: string; canContinue: boolean; triggerNext: () => void } | null>(null)
@@ -763,7 +764,7 @@ export function AppsPanel({
 
   // Debounced slug check in Step 1 (new app only)
   useEffect(() => {
-    if (viewMode !== 'wizard' || wizardStep !== 1 || upgradingStep1) {
+    if (viewMode !== 'wizard' || wizardStep !== 1 || upgradingStep1 || previousJobId) {
       setSlugCheck({ checking: false })
       return
     }
@@ -808,7 +809,7 @@ export function AppsPanel({
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [api, appSlug, apps, contextId, opcConfig.appDomainRoot, upgradingStep1, viewMode, wizardStep])
+  }, [api, appSlug, apps, contextId, opcConfig.appDomainRoot, previousJobId, upgradingStep1, viewMode, wizardStep])
 
   const refreshWizardJob = useCallback(
     async (jobId: string): Promise<AppDeliveryJob | null> => {
@@ -1206,7 +1207,7 @@ export function AppsPanel({
       setWizardError('应用标识须为 3–40 位小写字母、数字或短横线，且以字母开头')
       return
     }
-    if (!upgradingStep1 && slugCheck.available === false) {
+    if (!upgradingStep1 && !previousJobId && slugCheck.available === false) {
       setWizardError('该应用标识已被占用，请更换其他标识')
       return
     }
@@ -1222,12 +1223,20 @@ export function AppsPanel({
     const navigate = beginAnalysisNavigation()
     setWizardBusy(true)
     try {
+      if (!upgradingStep1 && !previousJobId &&
+          (reservationRequest.current?.contextId !== contextId || reservationRequest.current.slug !== cleanSlug)) {
+        const id = globalThis.crypto?.randomUUID?.()
+        if (id) reservationRequest.current = { contextId, slug: cleanSlug, id }
+      }
       const payload: Record<string, unknown> = {
         name: cleanName,
         slug: cleanSlug,
         description: appDescription.trim(),
         upgrade: upgradingStep1,
         previousJobId: previousJobId || undefined,
+        reservationId: !upgradingStep1 && !previousJobId && reservationRequest.current?.slug === cleanSlug
+          ? reservationRequest.current.id
+          : undefined,
         keepCurrentSession,
         modelSelection:
           selectedProvider && selectedModel
@@ -1250,6 +1259,7 @@ export function AppsPanel({
       if (created.status === 'failed') {
         throw new Error(created.error || '导入源码失败')
       }
+      reservationRequest.current = undefined
 
       setWizardJob(created)
       if (created.analysisSessionId === sessionId) setLinkedJob(created)
@@ -2030,7 +2040,13 @@ export function AppsPanel({
                 )}
 
                 <div className="oa-app-card-actions">
-                  {readOnly ? <span className="oa-hint">{t("apps.sharedReadOnly")}</span> : isFailed ? (
+                  {readOnly ? <span className="oa-hint">{t("apps.sharedReadOnly")}</span> : app.status === 'draft' ? (
+                    matchingJob && isResumableJob(matchingJob) && (
+                      <button type="button" className="oa-btn oa-btn-xs oa-btn-accent-soft" onClick={() => void resumeWizardJob(matchingJob)}>
+                        {t("apps.continueDeployment")}
+                      </button>
+                    )
+                  ) : isFailed ? (
                     <>
                       <button type="button" className="oa-btn oa-btn-xs" onClick={() => {
                         if (matchingJob?.published) void resumeWizardJob(matchingJob, 4)
@@ -2094,7 +2110,7 @@ export function AppsPanel({
       !wizardBusy &&
       appName.trim().length > 0 &&
       slugValid &&
-      (upgradingStep1 || slugCheck.available !== false) &&
+      (upgradingStep1 || previousJobId || slugCheck.available !== false) &&
       canUseAnalysisModel &&
       Boolean(reuseSourceVersion || sourcePath.trim())
 
@@ -2221,7 +2237,7 @@ export function AppsPanel({
                       id={`${formId}-app-slug`}
                       className="oa-compound-input oa-mono"
                       value={appSlug}
-                      disabled={upgradingStep1}
+                      disabled={upgradingStep1 || Boolean(previousJobId)}
                       placeholder={t("apps.eGDevopsAlyLowercaseLetters")}
                       onCompositionStart={() => {
                         isSlugComposingRef.current = true
@@ -3130,7 +3146,7 @@ export function AppsPanel({
               <AppIcon name="refresh" size={13} className={detailLoading ? 'oa-spin' : ''} />
               <span>{t("common.refresh")}</span>
             </button>
-            {!readOnly && (
+            {!readOnly && detailApp.status !== 'draft' && (
               <button type="button" className="oa-btn oa-btn-sm oa-btn-primary" onClick={() => startWizardNew(detailApp, findAppJob(jobs, detailApp))}>
                 <AppIcon name="plus" size={13} />
                 <span>{t("apps.deployNewVersion")}</span>
