@@ -517,7 +517,11 @@ export function AppsPanel({
   navigationRevision?: number
 }) {
   const { locale, t } = useI18n()
-  const [viewMode, setViewMode] = useState<ViewMode>('list')
+  const [viewMode, setView] = useState<ViewMode>('list')
+  const setViewMode = useCallback((view: ViewMode) => {
+    prepareAnalysisNavigation?.dismissAutomaticNavigation(sessionId)
+    setView(view)
+  }, [prepareAnalysisNavigation, sessionId])
   const [linkedJob, setLinkedJob] = useState<AppDeliveryJob | null>(null)
   const [historyJob, setHistoryJob] = useState<AppDeliveryJob | null>(null)
   const canReuseSession = isDeliveryConversationId(sessionId)
@@ -973,7 +977,7 @@ export function AppsPanel({
         if (request === detailLoad.current) setDetailLoading(false)
       }
     },
-    [api, contextId, opcConfig.defaultPort],
+    [api, contextId, opcConfig.defaultPort, setViewMode],
   )
 
   const loadAppMetrics = useCallback(async (slug: string, background = false) => {
@@ -1114,7 +1118,7 @@ export function AppsPanel({
       setReuseSourceVersion(reuseSource && upgradeApp ? prevJob?.version : undefined)
       setConfigSubTab('configs')
     },
-    [],
+    [setViewMode],
   )
 
   const resumeWizardJob = useCallback(
@@ -1137,14 +1141,15 @@ export function AppsPanel({
         setSourcePath(fresh.sourcePath ?? '')
       }
     },
-    [apps, refreshWizardJob],
+    [apps, refreshWizardJob, setViewMode],
   )
 
   const openLinkedJob = useCallback(async (job: AppDeliveryJob, refresh = true) => {
+    if (refresh) prepareAnalysisNavigation?.dismissAutomaticNavigation(sessionId)
     const fresh = refresh ? (await refreshWizardJob(job.id)) ?? job : job
     if (isHistoricalJob(fresh, knownApps)) setHistoryJob(fresh)
     else await resumeWizardJob(fresh, undefined, true)
-  }, [knownApps, refreshWizardJob, resumeWizardJob])
+  }, [knownApps, prepareAnalysisNavigation, refreshWizardJob, resumeWizardJob, sessionId])
 
   useEffect(() => {
     if (!api.appJobByAnalysisSession) return
@@ -1160,9 +1165,15 @@ export function AppsPanel({
   }, [api, contextId, sessionId, refreshSignal])
 
   useEffect(() => {
-    if (!active || !api.appJob) return
-    const id = prepareAnalysisNavigation?.takeRequestedJob?.(sessionId, contextId)
-    if (!id) return
+    if (!active) return
+    const request = prepareAnalysisNavigation?.takeRequestedJob(sessionId, contextId)
+    if (!request) return
+    const { job: id, snapshot } = request
+    if (snapshot) {
+      void resumeWizardJob(snapshot, undefined, true)
+      return
+    }
+    if (!api.appJob) return
     let current = true
     void api.appJob(id, contextId).then(raw => {
       const job = parseJson<AppDeliveryJob | null>(raw, null)
@@ -1348,6 +1359,7 @@ export function AppsPanel({
 
   const leaveWizard = async () => {
     if (wizardBusy) return
+    prepareAnalysisNavigation?.dismissAutomaticNavigation(sessionId)
     sourceSelection.current++
     draftTransition.current = true
     setWizardBusy(true)

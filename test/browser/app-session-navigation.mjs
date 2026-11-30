@@ -1,0 +1,169 @@
+import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
+import { test } from 'node:test'
+import { build } from 'esbuild'
+import { chromium } from 'playwright'
+
+test('opening a conversation follows only its active application delivery', async t => {
+  const bundle = await build({
+    stdin: { resolveDir: fileURLToPath(new URL('../..', import.meta.url)), loader: 'jsx', contents: `
+      import React from 'react'
+      import { createRoot } from 'react-dom/client'
+      import { Panel } from './src/client/Panel.tsx'
+      import { registerAnalysisNavigation } from './src/client/app-analysis-navigation.tsx'
+      const session = name => 'session-abcdef01-2345-6789-abcd-' + {
+        analyzing: '000000000001', upgrading: '000000000002', failed: '000000000003',
+        replaced: '000000000004', verified: '000000000005', ready: '000000000006',
+        ordinary: '000000000007', delayed: '000000000008', waiting: '000000000009',
+        cancelled: '000000000010', terminalReceipt: '000000000011',
+      }[name]
+      const jobs = Object.fromEntries(Object.entries({
+        analyzing: { status: 'analyzing', analysisChatActive: true },
+        upgrading: { status: 'building', upgrade: true, published: true, version: 2 },
+        failed: { status: 'failed', failureStage: 'analysis' },
+        replaced: { status: 'analyzing', superseded: true },
+        verified: { status: 'verified', version: 2 },
+        ready: { status: 'ready' },
+        waiting: { status: 'awaiting_page_verification', version: 2 },
+        cancelled: { status: 'cancelled' },
+        terminalReceipt: { status: 'building', deploymentProgress: { phase: 'succeeded' } },
+        delayed: { status: 'analyzing', analysisChatActive: true },
+      }).map(([name, job]) => [name, {
+        id: name, name, slug: name === 'upgrading' ? 'existing-app' : name,
+        analysisSessionId: session(name), events: [], url: 'https://fixture.example.test', ...job,
+      }]))
+      const state = { signedIn: true, loginInProgress: false, context: {
+        contextId: 'ctx', applicationContextId: 'app-ctx', subject: 'alice', tenant: 'one', spaces: ['one'],
+      } }
+      window.opened = []
+      window.lookups = []
+      window.lookupsFinished = []
+      window.overrides = {}
+      const listeners = new Set()
+      let name = 'ordinary', tab = undefined, expanded = false, requestedPage, revision = 0
+      const root = createRoot(document.getElementById('app'))
+      const getJob = id => ({ ...jobs[id], ...window.overrides[id] })
+      const api = {
+        async *watchState() { yield JSON.stringify(state) },
+        appJobByAnalysisSession: async id => {
+          const target = Object.keys(jobs).find(key => session(key) === id)
+          window.lookups.push(id)
+          if (target === 'delayed') await new Promise(resolve => { window.releaseLookup = resolve })
+          window.lookupsFinished.push(id)
+          return JSON.stringify(target ? getJob(target) : null)
+        },
+        appJob: async id => JSON.stringify(getJob(id)),
+        appCatalog: async () => JSON.stringify({ apps: [{
+          slug: 'existing-app', name: '旧版在线', status: 'running', current_version: 1,
+          app_url: 'https://fixture.example.test', can_manage: true,
+        }] }),
+        appList: async () => '[]',
+        appResources: async () => '{"resources":[]}',
+        appModels: async () => '[]',
+        appLogs: async () => '{}',
+        appVerify: async id => JSON.stringify(getJob(id)),
+        listKnowledgeBases: async () => '[]',
+      }
+      const sidebar = {
+        mounted: { getSnapshot: () => session(name), subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) } },
+        active: () => tab ? { id: tab } : undefined,
+        isExpanded: () => expanded,
+        openTab: (kind, options) => {
+          window.opened.push([name, kind])
+          tab = 'workbench'; expanded = true; requestedPage = options.params.opcPage; revision++
+          render()
+        },
+      }
+      const ctx = {
+        get: key => key === 'sidebarRight' ? sidebar : undefined,
+        effect: callback => callback(),
+        slots: { inject: () => {} },
+      }
+      const prepareAnalysisNavigation = registerAnalysisNavigation(ctx, api)
+      const render = () => root.render(
+        <Panel key={name} api={api} sessionId={session(name)} requestedPage={requestedPage}
+          navigationRevision={revision} visible={expanded && tab === 'workbench'} prepareAnalysisNavigation={prepareAnalysisNavigation} />
+      )
+      window.selectConversation = (next, pane) => {
+        name = next; tab = pane; expanded = Boolean(pane); requestedPage = undefined
+        for (const listener of listeners) listener()
+        render()
+      }
+      window.selectRightTab = next => { tab = next; expanded = true; render() }
+      window.session = session
+      render()
+    ` },
+    bundle: true, write: false, loader: { '.png': 'dataurl', '.woff2': 'dataurl' },
+    define: { 'process.env.NODE_ENV': '"production"' },
+  })
+  const browser = await chromium.launch({ channel: 'chrome', args: ['--disable-breakpad'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1120, height: 900 } })
+  await page.setContent('<main id="app"></main>')
+  await page.addScriptTag({ content: bundle.outputFiles[0].text })
+  const select = (name, pane) => page.evaluate(([name, pane]) => window.selectConversation(name, pane), [name, pane])
+  const opened = () => page.evaluate(() => window.opened)
+  const step = page.locator('[aria-current=step]')
+  const afterLookup = async name => {
+    await page.waitForFunction(name => window.lookupsFinished.includes(window.session(name)), name, { timeout: 2500 })
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  }
+
+  await t.test('an active analysis opens step 2 and updates from paused to resumed without reclaiming the list', async () => {
+    await select('analyzing')
+    await page.locator('.oa-review-shell').waitFor({ timeout: 2500 })
+    assert.match(await step.textContent(), /与 AI 改造应用/)
+    await page.getByRole('heading', { name: 'AI 正在检查和改造' }).waitFor()
+    await page.evaluate(() => { window.overrides.analyzing = {
+      status: 'failed', analysisChatActive: false, error: '已停止 AI 分析，原源码和已有回答已保留。',
+    } })
+    const paused = page.getByRole('dialog').filter({ hasText: '已停止 AI 分析' })
+    await paused.getByRole('button', { name: '关闭', exact: true }).first().click()
+    await page.getByRole('heading', { name: '应用准备暂停' }).waitFor()
+    await page.evaluate(() => { delete window.overrides.analyzing })
+    await page.getByRole('heading', { name: 'AI 正在检查和改造' }).waitFor()
+    assert.equal(await page.getByRole('button', { name: '让 AI 继续准备' }).count(), 0)
+    await page.getByRole('button', { name: '返回列表', exact: true }).click()
+    await page.getByRole('heading', { name: '应用中心' }).waitFor()
+    await page.locator('.opc-header-bar').getByRole('button', { name: '刷新', exact: true }).click()
+    await page.getByRole('heading', { name: '应用中心' }).waitFor()
+    assert.deepEqual(await opened(), [['analyzing', 'opc-workbench']])
+  })
+
+  await t.test('an upgrade opens step 4 while its previous version is online', async () => {
+    await select('upgrading', 'workbench')
+    await step.waitFor({ timeout: 2500 })
+    assert.match(await step.textContent(), /部署与使用/)
+    assert.deepEqual((await opened()).at(-1), ['upgrading', 'opc-workbench'])
+  })
+
+  await t.test('completed, historical, paused and unrelated conversations keep the current page', async () => {
+    const previous = await opened()
+    for (const name of ['verified', 'replaced', 'failed', 'cancelled', 'ready', 'waiting', 'terminalReceipt', 'ordinary']) {
+      await select(name, 'workbench')
+      await afterLookup(name)
+      assert.equal(await step.count(), 0)
+      assert.deepEqual(await opened(), previous)
+    }
+  })
+
+  await t.test('a delayed lookup respects a newer conversation or a manual right-tab change', async () => {
+    const previous = await opened()
+    await select('delayed', 'workbench')
+    await page.waitForFunction(() => Boolean(window.releaseLookup))
+    await select('ordinary', 'workbench')
+    await page.evaluate(() => { window.releaseLookup(); window.releaseLookup = undefined })
+    await afterLookup('delayed')
+    assert.deepEqual(await opened(), previous)
+
+    await select('delayed', 'workbench')
+    await page.waitForFunction(() => Boolean(window.releaseLookup))
+    await page.evaluate(() => {
+      window.selectRightTab('other')
+      window.releaseLookup()
+      window.releaseLookup = undefined
+    })
+    await afterLookup('delayed')
+    assert.deepEqual(await opened(), previous)
+  })
+})
