@@ -1061,7 +1061,6 @@ export function Panel({ api, sessionId, requestedPage, navigationRevision, visib
   const { t } = useI18n()
   const [kind, setKind] = useState<PanelKind>(requestedPage ?? 'home')
   const [appsOpened, setAppsOpened] = useState(requestedPage === 'apps')
-  const pageChosen = useRef(Boolean(requestedPage))
   const [state, setState] = useState<AuthState>({ signedIn: false, loginInProgress: false, context: null })
   const [error, setError] = useState(''), [busy, setBusy] = useState(false)
   const [dismissedLoginErr, setDismissedLoginErr] = useState('')
@@ -1108,7 +1107,6 @@ export function Panel({ api, sessionId, requestedPage, navigationRevision, visib
   const epoch = useRef(0)
 
   const selectPage = useCallback((page: PanelKind) => {
-    pageChosen.current = true
     setShowSettings(false)
     setKind(page)
     if (page === 'apps') setAppsOpened(true)
@@ -1186,16 +1184,6 @@ export function Panel({ api, sessionId, requestedPage, navigationRevision, visib
     return { ownerName, isShared }
   }
   const appContextId = context?.applicationContextId
-  useEffect(() => {
-    if (pageChosen.current || !visible || !state.signedIn || !appContextId || !api.appJobByAnalysisSession) return
-    let current = true
-    void api.appJobByAnalysisSession(sessionId, appContextId).then(raw => {
-      if (!current || pageChosen.current) return
-      const linked = JSON.parse(raw) as { id?: string; status?: string } | null
-      if (linked?.id && linked.status !== 'verified' && linked.status !== 'cancelled') selectPage('apps')
-    }).catch(() => {})
-    return () => { current = false }
-  }, [api, appContextId, selectPage, sessionId, state.signedIn, visible])
 
   const action = (fn: () => Promise<void>) => () => void run(fn)
   useEffect(() => {
@@ -1335,6 +1323,7 @@ export function Panel({ api, sessionId, requestedPage, navigationRevision, visib
             contextId={appContextId}
             active={visible && kind === 'apps'}
             prepareAnalysisNavigation={prepareAnalysisNavigation}
+            navigationRevision={navigationRevision}
             refreshSignal={appsRefreshTrigger}
           />
         </div>

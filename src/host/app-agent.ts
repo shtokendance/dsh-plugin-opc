@@ -136,6 +136,12 @@ function readCurrentProposal(proposal: AppDocument | undefined, path = '', start
 
 export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
   const sessions = new Map<string, AnalysisSession>()
+  const borrowedSessions = new Set<string>()
+  delivery.validateSessionReuse = session => {
+    const agent = ctx.agents.get(session as never)
+    if (!agent) throw new Error('请打开要沿用的会话，或选择新建部署会话')
+    if (agent.status === 'running' || borrowedSessions.has(session)) throw new Error('此会话正在处理消息，请等待完成或为本次另开会话')
+  }
   const getSession = (id: string, context: string) => {
     const live = sessions.get(id) ?? { context }
     live.context = context
@@ -149,6 +155,38 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
     live.opening ??= (async () => {
       const sessionId = job.analysisSessionId as never
       const existing = sessionId ? ctx.agents.get(sessionId) : undefined
+      if (job.keepCurrentSession) {
+        delivery.validateSessionReuse?.(String(sessionId))
+        if (!existing) throw new Error('当前会话不可用，请打开原会话后继续交付')
+        const previous = existing.model.current() ?? existing.session.requestHeader()?.config
+        const next = options.agentOptions
+        if (!previous && next?.provider && next.model) throw new Error('请先设置当前会话的 AI 模型，再继续交付')
+        const dispose = setupSession(existing.ctx, job, live)
+        const key = String(sessionId)
+        borrowedSessions.add(key)
+        try {
+          if (next?.provider && next.model) {
+            existing.model.select({ provider: next.provider, model: next.model, reasoningEffort: next.reasoningEffort })
+          }
+        } catch (error) {
+          borrowedSessions.delete(key)
+          dispose()
+          throw error
+        }
+        let disposed = false
+        return { agent: existing, dispose: async () => {
+          if (disposed) return
+          disposed = true
+          try {
+            dispose()
+            const current = existing.model.current()
+            if (previous && next?.provider === current?.provider && next?.model === current?.model &&
+                next?.reasoningEffort === current?.reasoningEffort) existing.model.select(previous)
+          } finally {
+            borrowedSessions.delete(key)
+          }
+        } }
+      }
       if (existing) {
         const dispose = setupSession(existing.ctx, job, live)
         try {
@@ -253,7 +291,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
   delivery.analyze = async (job, root, feedback, signal, onSessionReady, fromChat, assessment) => {
     const parent = ctx.agents.get(job.session as never)
     const selection = deliveryAgentOptions(job) ??
-      (job.analysisSessionId ? undefined : parent?.model.current() ?? parent?.session.requestHeader()?.config)
+      (!job.analysisSessionId || job.keepCurrentSession ? parent?.model.current() ?? parent?.session.requestHeader()?.config : undefined)
     if (!selection && !job.analysisSessionId) throw new Error('请在当前会话选择此次应用交付使用的 AI 模型')
     const appCtxId = delivery.core.auth.contexts.applicationContextId!
     const isRepair = Boolean(job.failedRevision || job.failedSnapshot || job.failureContext || job.analysisMode === 'repair')
@@ -636,7 +674,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
       turnOutcome.truncated = reason.kind === 'max-tokens'
       turnOutcome.stopped = reason.kind === 'aborted' && reason.reason.kind === 'user'
     })
-    const cancel = () => { analysis.agent.cancel({ kind: 'user' }) }
+    const cancel = () => { analysis.agent.cancel({ kind: 'user' }, job.keepCurrentSession ? { keepInbox: true } : undefined) }
     const onAbort = () => {
       sessionReady.resolve(false)
       cancel()
@@ -663,7 +701,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
         job.modelSelection = { provider: selectedModel.provider, model: selectedModel.model, reasoningEffort: selectedModel.reasoningEffort }
       }
       const titles = ctx.get('sessionTitle')
-      if (titles && titles.get(session)?.source.kind !== 'user') {
+      if (!job.keepCurrentSession && titles && titles.get(session)?.source.kind !== 'user') {
         titles.rename(session, `部署${job.name}`)
       }
       const previous = (job.published || job.upgrade)
@@ -829,10 +867,15 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
       stopObserving()
       abort.removeEventListener('abort', onAbort)
       if (live.round === round) live.round = undefined
+      if (job.keepCurrentSession) {
+        sessions.delete(job.id)
+        await analysis.dispose()
+      }
     }
   }
   ctx.effect(() => async () => {
     delivery.analyze = undefined
+    delivery.validateSessionReuse = undefined
     await Promise.allSettled([...sessions.values()].map(session => session.handle?.dispose()))
     sessions.clear()
   })

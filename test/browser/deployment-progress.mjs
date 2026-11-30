@@ -44,6 +44,7 @@ test('the deployment log fills the panel and a startup check identifies the live
     const page = await browser.newPage({ viewport: { width: 920, height: 900 } })
     await page.setContent('<style>body{margin:0}#app{height:100vh;display:flex;flex-direction:column;padding:16px;box-sizing:border-box}</style><main id="app"></main>')
     await page.addScriptTag({ content: bundle.outputFiles[0].text })
+    await page.getByRole('button', { name: '回到当前任务' }).click()
     const logs = page.locator('.oa-deploy-logs .oa-log-terminal')
     await logs.waitFor()
     await page.getByRole('button', { name: '复制日志' }).waitFor()

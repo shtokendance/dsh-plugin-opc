@@ -15,9 +15,11 @@ test('application task reminders follow the deployed upgrade targets', async t =
         { id: 'other', slug: 'other-app', name: '其他升级', upgrade: true, status: 'review' },
         { id: 'linked', slug: 'linked-app', name: '当前升级', upgrade: true, published: true, status: 'review' },
         { id: 'draft', slug: 'first-app', name: '首次部署草稿', status: 'draft' },
+        { id: 'old-initial', slug: 'linked-app', name: '第一次发布', status: 'failed', failureStage: 'analysis', error: '分析已中止' },
+        { id: 'published', slug: 'linked-app', name: '成功发布', status: 'verified', published: true, version: 1 },
       ].map(job => ({ ...job, url: 'https://' + job.slug + '.example.test', events: [] }))
       const api = {
-        appJobByAnalysisSession: async () => JSON.stringify(jobs[1]),
+        appJobByAnalysisSession: async () => JSON.stringify(jobs.find(job => job.id === window.linkedId)),
         appJob: async id => JSON.stringify(jobs.find(job => job.id === id)),
         appCatalog: async () => {
           if (window.catalog === null) throw new Error('应用目录暂时不可用')
@@ -26,18 +28,22 @@ test('application task reminders follow the deployed upgrade targets', async t =
         appList: async () => JSON.stringify(jobs),
         appResources: async () => '{"resources":[]}',
         appModels: async () => '[]',
+        appCreate: async (raw, session) => {
+          window.submitted = { ...JSON.parse(raw), session }
+          return '{"id":"fixture","status":"failed","error":"fixture import stopped"}'
+        },
       }
-      createRoot(document.getElementById('app')).render(<AppsPanel api={api} sessionId="chat" contextId="context" />)
+      createRoot(document.getElementById('app')).render(<AppsPanel api={api} sessionId="aadc3eaa-feeb-4e52-993d-8c172a95d019" contextId="context" />)
     ` },
     bundle: true, write: false, define: { 'process.env.NODE_ENV': '"production"' },
   })
   const browser = await chromium.launch({ channel: 'chrome', args: ['--disable-breakpad'] })
   t.after(() => browser.close())
 
-  const openPanel = async catalog => {
+  const openPanel = async (catalog, linkedId = 'linked') => {
     const page = await browser.newPage({ viewport: { width: 920, height: 900 } })
     await page.setContent('<main id="app"></main>')
-    await page.evaluate(catalog => { window.catalog = catalog }, catalog)
+    await page.evaluate(({ catalog, linkedId }) => { window.catalog = catalog; window.linkedId = linkedId }, { catalog, linkedId })
     await page.addScriptTag({ content: bundle.outputFiles[0].text })
     return page
   }
@@ -49,16 +55,20 @@ test('application task reminders follow the deployed upgrade targets', async t =
   await t.test('refresh hides both deleted upgrade entries and offers the first deployment draft', async () => {
     const page = await openPanel(liveCatalog)
     try {
-      await page.getByRole('heading', { name: '升级应用并部署新版本' }).waitFor()
-      await page.getByRole('button', { name: '返回列表', exact: true }).click()
       const linked = page.getByRole('button', { name: '回到当前任务' })
       const other = page.getByText('未完成的应用交付任务：其他升级')
       await linked.waitFor()
       await other.waitFor()
+      assert.equal(await page.getByRole('heading', { name: '升级应用并部署新版本' }).count(), 0)
+      await linked.click()
+      await page.getByRole('heading', { name: '升级应用并部署新版本' }).waitFor()
+      await page.getByRole('button', { name: '返回列表', exact: true }).click()
 
       await page.evaluate(() => { window.catalog = null })
       await page.getByRole('button', { name: '刷新', exact: true }).click()
-      await page.getByRole('alert').filter({ hasText: '应用目录暂时不可用' }).waitFor()
+      const catalogError = page.getByRole('dialog').filter({ hasText: '应用目录暂时不可用' })
+      await catalogError.waitFor()
+      await catalogError.getByRole('button', { name: '关闭', exact: true }).first().click()
       assert.ok(await linked.isVisible())
       assert.ok(await other.isVisible())
 
@@ -89,10 +99,47 @@ test('application task reminders follow the deployed upgrade targets', async t =
   await t.test('an invalid catalog response cannot confirm the upgrade target is missing', async () => {
     const page = await openPanel({})
     try {
-      await page.getByRole('heading', { name: '升级应用并部署新版本' }).waitFor()
-      await page.getByRole('button', { name: '返回列表', exact: true }).click()
-      await page.getByRole('alert').filter({ hasText: '未收到有效的企业应用目录' }).waitFor({ timeout: 3500 })
+      await page.getByRole('dialog').filter({ hasText: '未收到有效的企业应用目录' }).waitFor({ timeout: 3500 })
       await page.getByRole('button', { name: '回到当前任务' }).waitFor()
+    } finally {
+      await page.close()
+    }
+  })
+
+  await t.test('a completed deploy and the failed first attempt stay out of the wizard', async () => {
+    for (const linkedId of ['old-initial', 'published']) {
+      const page = await openPanel(liveCatalog, linkedId)
+      try {
+        await page.getByRole('button', { name: '查看本次部署记录' }).waitFor()
+        assert.equal(await page.getByRole('button', { name: '回到当前任务' }).count(), 0)
+        if (linkedId === 'old-initial') {
+          await page.getByRole('button', { name: '查看本次部署记录' }).click()
+          await page.getByText('分析已中止', { exact: false }).waitFor()
+          assert.equal(await page.getByRole('button', { name: '创建并开始 AI 分析' }).count(), 0)
+        }
+      } finally {
+        await page.close()
+      }
+    }
+  })
+
+  await t.test('the publish form sends the selected conversation independently of the model', async () => {
+    const page = await openPanel(liveCatalog, 'no-linked-job')
+    try {
+      await page.getByRole('button', { name: '新建应用', exact: true }).click()
+      await page.getByLabel('应用名称', { exact: false }).fill('Fixture app')
+      await page.locator('input[id$="-source-path"]').fill('/workspace/app')
+      const session = page.getByLabel('交付会话')
+      assert.equal(await session.inputValue(), 'current')
+      await page.getByRole('button', { name: '创建并开始 AI 分析' }).click()
+      await page.waitForFunction(() => window.submitted?.keepCurrentSession === true)
+      assert.equal(await page.evaluate(() => window.submitted.session), 'aadc3eaa-feeb-4e52-993d-8c172a95d019')
+      assert.equal(await page.evaluate(() => window.submitted.modelSelection), undefined)
+      await page.getByRole('dialog').filter({ hasText: 'fixture import stopped' })
+        .getByRole('button', { name: '关闭', exact: true }).first().click()
+      await session.selectOption('new')
+      await page.getByRole('button', { name: '创建并开始 AI 分析' }).click()
+      await page.waitForFunction(() => window.submitted?.keepCurrentSession === false)
     } finally {
       await page.close()
     }

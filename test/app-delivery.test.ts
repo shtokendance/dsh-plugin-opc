@@ -384,8 +384,14 @@ test('analysis replies preserve the bound task and only a complete proposal is b
     const source = join(home, 'source')
     await mkdir(source)
     await writeFile(join(source, 'main.py'), 'print("fixture")\n')
-    const created = await delivery.create({ name: '测试会话', slug: 'test-app', source }, 'origin', expected)
+    const created = await delivery.create({ name: '测试会话', slug: 'test-app', source, keepCurrentSession: true }, analysisSessionId, expected)
     id = created.id
+    assert.equal(created.analysisSessionId, analysisSessionId)
+    assert.equal((await delivery.getJobByAnalysisSession(analysisSessionId, expected))?.id, created.id)
+    await assert.rejects(
+      delivery.create({ name: '另一应用', slug: 'other-app', source, keepCurrentSession: true }, analysisSessionId, expected),
+      /此会话已有未完成的交付任务/,
+    )
     delivery.analyze = async (job, root, _feedback, signal, onSessionReady) => {
       jobRoot = root
       await onSessionReady(analysisSessionId)

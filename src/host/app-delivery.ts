@@ -41,6 +41,7 @@ export interface DeliveryJob {
   sourceSync?: SourceSyncRecord
   sourceSyncConflicts?: string[]
   analysisSessionId?: string
+  keepCurrentSession?: boolean
   deliveryMode?: 'initial' | 'update'
   archivedRevision?: string
   deploymentCheck?: 'domain'
@@ -307,6 +308,7 @@ export class AppDelivery {
   private analyses = new Map<string, AbortController>()
   private adminReplies = new Map<string, AdminReply>()
   private preparedProposals = new Map<string, { revision: string; proposalHash: string; result: AppDocument }>()
+  validateSessionReuse?: (session: string) => void
   analyze?: (
     job: DeliveryJob,
     root: string,
@@ -470,12 +472,17 @@ export class AppDelivery {
       const entries = await readdir(parent).catch(() => [] as string[])
       for (const id of entries.filter(e => /^[a-f0-9-]{36}$/.test(e) && e !== activeJobId)) {
         const opened = await this.open(scopeDir, id).catch(() => undefined)
-        if (opened && opened.job.slug === slug && ['verified', 'awaiting_page_verification'].includes(opened.job.status)) {
-          opened.job.status = 'ready'
-          opened.job.superseded = true
-          opened.job.events.push('同应用已切换至其他生效版本，此历史任务技能已停用')
-          await this.save(opened.root, opened.job)
+        if (!opened || opened.job.slug !== slug || opened.job.superseded) continue
+        const job = opened.job
+        if (['verified', 'awaiting_page_verification'].includes(job.status)) {
+          job.status = 'ready'
+          job.events.push('同应用已切换至其他生效版本，此历史任务技能已停用')
+        } else {
+          if (!this.canRetireInitialAttempt(job) || this.busy.has(id)) continue
+          job.events.push('该应用已通过另一项任务部署，本次首次部署已归入历史记录')
         }
+        job.superseded = true
+        await this.save(opened.root, job)
       }
     }
   }
@@ -578,6 +585,8 @@ export class AppDelivery {
     }
     scope.assertCurrent()
     const view = this.public(job, root)
+    if (await this.hasSuccessfulReplacement(scope.directory, job)) view.superseded = true
+    scope.assertCurrent()
     if (job.status === 'verified') view.userDisabled = await this.isSkillDisabled(scope.directory, job.slug)
     return view
   }
@@ -628,8 +637,39 @@ export class AppDelivery {
         return undefined
       })))
     scope.assertCurrent()
-    const match = jobs.find(entry => entry?.job.analysisSessions?.includes(sessionId))
+    const matches = jobs.flatMap(entry => entry && this.belongsToSession(entry.job, sessionId) ? [entry] : [])
+      .sort((a, b) => Number(this.occupiesSession(b.job)) - Number(this.occupiesSession(a.job)) ||
+        (b.job.createdAt ?? 0) - (a.job.createdAt ?? 0) || a.job.id.localeCompare(b.job.id))
+    const match = matches[0]
     return match ? this.getJob(match.job.id, expected) : null
+  }
+  private belongsToSession(job: DeliveryJob, session: string) {
+    return job.analysisSessionId === session || Boolean(job.analysisSessions?.includes(session))
+  }
+  private occupiesSession(job: DeliveryJob) {
+    return !job.superseded && (this.busy.has(job.id) ||
+      !['verified', 'failed', 'cancelled'].includes(job.status) ||
+      Boolean(job.deploymentProgress && !job.deploymentProgress.retry_safe))
+  }
+  private canRetireInitialAttempt(job: DeliveryJob) {
+    return !job.upgrade && ['draft', 'review', 'ready', 'failed', 'cancelled'].includes(job.status) &&
+      (!job.deploymentProgress || job.deploymentProgress.retry_safe)
+  }
+  private async hasSuccessfulReplacement(directory: string, job: DeliveryJob) {
+    if (job.superseded || !this.canRetireInitialAttempt(job) || !job.createdAt) return Boolean(job.superseded)
+    for (const id of await this.localJobIds(directory)) {
+      if (id === job.id) continue
+      const other = await this.open(directory, id).then(entry => entry.job).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error
+        return undefined
+      })
+      if (other?.status === 'verified' && other.slug === job.slug && other.url === job.url &&
+          (other.createdAt ?? 0) > job.createdAt && (!job.published || other.version !== job.version)) return true
+    }
+    return false
+  }
+  private async assertCurrentDelivery(directory: string, job: DeliveryJob) {
+    if (await this.hasSuccessfulReplacement(directory, job)) throw new Error('此交付已归入历史，请从当前应用发起升级')
   }
   async checkSlug(slug: string, expected: string) {
     const trimmed = slug.trim()
@@ -809,6 +849,46 @@ export class AppDelivery {
     return result
   }
   async create(input: AppDocument, session: string, expected: string) {
+    if (input.keepCurrentSession !== true) return this.createDeliveryJob(input, session, expected)
+    const scope = this.scope(expected)
+    if (!/^[a-f0-9-]{36}$/.test(session)) throw new Error('请先打开要沿用的会话')
+    return this.exclusive(`session:${session}`, async () => {
+      const ids = await this.localJobIds(scope.directory)
+      let replacement: { root: string; job: DeliveryJob } | undefined
+      for (const id of ids) {
+        const entry = await this.open(scope.directory, id).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error
+          return undefined
+        })
+        if (!entry || !this.belongsToSession(entry.job, session) || !this.occupiesSession(entry.job)) continue
+        if (id === input.previousJobId && !entry.job.published && ['draft', 'review', 'ready'].includes(entry.job.status) && !this.busy.has(id)) {
+          replacement = entry
+          continue
+        }
+        throw new Error('此会话已有未完成的交付任务，请继续该任务或为本次另开会话')
+      }
+      scope.assertCurrent()
+      this.validateSessionReuse?.(session)
+      if (!replacement) return this.createDeliveryJob(input, session, expected)
+      const previousId = replacement.job.id
+      return this.exclusive(previousId, async () => {
+        const previous = await this.open(scope.directory, previousId)
+        if (previous.job.published || previous.job.superseded || !['draft', 'review', 'ready'].includes(previous.job.status)) {
+          throw new Error('原交付任务状态已变化，请刷新后重新导入')
+        }
+        const created = await this.createDeliveryJob(input, session, expected)
+        if (created.status === 'draft') {
+          previous.job.superseded = true
+          previous.job.confirmationToken = undefined
+          previous.job.events.push('源码已重新导入，本次草稿已被替换')
+          await this.save(previous.root, previous.job)
+        }
+        return created
+      })
+    })
+  }
+
+  private async createDeliveryJob(input: AppDocument, session: string, expected: string) {
     const scope = this.scope(expected)
     if (!/^[a-z][a-z0-9-]{2,39}$/.test(input.slug) || typeof input.name !== 'string' || !input.name.trim()) throw new Error('请填写应用名称和 3–40 位英文标识')
     let targetUrl: string
@@ -877,6 +957,7 @@ export class AppDelivery {
       feedbackHistory: previous?.feedbackHistory,
       conversation: previous?.conversation?.filter(message => message.role === 'user'),
       session,
+      ...(input.keepCurrentSession === true ? { keepCurrentSession: true, analysisSessionId: session, analysisSessions: [session] } : {}),
       status: 'importing',
       events: [reusedSource ? '正在复用历史发布版本源码副本' : '正在扫描本机源码目录'],
     }
@@ -914,6 +995,7 @@ export class AppDelivery {
     const scope = this.scope(expected)
     return this.exclusive(id, async () => {
       const { root, job } = await this.open(scope.directory, id)
+      await this.assertCurrentDelivery(scope.directory, job)
       if (job.failureStage === 'deployment' && job.deploymentProgress && !job.deploymentProgress.retry_safe) {
         throw new Error('请先确认本次部署已结束并完成清理')
       }
@@ -1004,6 +1086,7 @@ export class AppDelivery {
   async startAnalysis(id: string, feedback: string, expected: string, session?: string, options?: { mode?: 'analysis' | 'repair' | 'resume'; fromChat?: boolean; onChatReady?: () => void }) {
     const scope = this.scope(expected)
     const { root, job } = await this.open(scope.directory, id)
+    await this.assertCurrentDelivery(scope.directory, job)
     if (job.failureStage === 'deployment' && job.deploymentProgress && !job.deploymentProgress.retry_safe) {
       throw new Error('请先确认本次部署已结束并完成清理')
     }
@@ -1516,6 +1599,7 @@ export class AppDelivery {
     const scope = this.scope(expected)
     return this.exclusive(id, async () => {
       const { root, job } = await this.open(scope.directory, id)
+      await this.assertCurrentDelivery(scope.directory, job)
       const retry = job.status === 'failed' && job.failureStage === 'preparation'
       const currentHash = job.proposal ? fingerprint(job.proposal) : undefined
       const pendingSync = Boolean(
@@ -1913,6 +1997,7 @@ export class AppDelivery {
     const scope = this.scope(expected)
     return this.exclusive(id, async () => {
       const { root, job } = await this.open(scope.directory, id)
+      await this.assertCurrentDelivery(scope.directory, job)
       if (job.status === 'unknown') throw new Error('上次发布结果仍待确认，请先检查部署状态')
       if (job.status !== 'ready' || input.artifactHash !== fingerprint(job.hashes) || !job.proposal || !job.revision) throw new Error('交付包已变化，请重新核对')
       if (job.proposal.contract.runtime?.port !== (job.port ?? 8080)) throw new Error('交付包端口与已确认端口不一致，请重新分析并打包')

@@ -266,8 +266,17 @@ function isUpgradeTargetMissing(job: AppDeliveryJob, apps: DeployedApp[] | undef
   return job.upgrade === true && apps !== undefined && !apps.some(app => app.slug === job.slug)
 }
 
+function isHistoricalJob(job: AppDeliveryJob, apps: DeployedApp[] | undefined) {
+  if (job.status === 'verified' || job.superseded) return true
+  return !job.upgrade && !job.analysisChatActive &&
+    ['draft', 'review', 'ready', 'failed', 'cancelled'].includes(job.status) &&
+    (!job.deploymentProgress || job.deploymentProgress.retry_safe) &&
+    Boolean(apps?.some(app => app.slug === job.slug && app.status === 'running' &&
+      (!job.published || job.version !== app.current_version)))
+}
+
 function showTaskBanner(job: AppDeliveryJob, apps: DeployedApp[] | undefined) {
-  if (!isResumableJob(job) || isUpgradeTargetMissing(job, apps)) return false
+  if (!isResumableJob(job) || isHistoricalJob(job, apps) || isUpgradeTargetMissing(job, apps)) return false
   if (!job.published || !isVerificationPending(job)) return true
   // A previous version running must not hide an unfinished upgrade.
   return apps !== undefined && !apps.some(app => app.status === 'running' && app.slug === job.slug &&
@@ -496,6 +505,7 @@ export function AppsPanel({
   refreshSignal = 0,
   active = true,
   prepareAnalysisNavigation,
+  navigationRevision,
 }: {
   api: OpcApi
   sessionId: string
@@ -503,12 +513,14 @@ export function AppsPanel({
   refreshSignal?: number
   active?: boolean
   prepareAnalysisNavigation?: PrepareAnalysisNavigation
+  navigationRevision?: number
 }) {
   const { locale, t } = useI18n()
   const [viewMode, setViewMode] = useState<ViewMode>('list')
-  const [loadingLinkedJob, setLoadingLinkedJob] = useState(Boolean(api.appJobByAnalysisSession))
   const [linkedJob, setLinkedJob] = useState<AppDeliveryJob | null>(null)
-  const restoredLinkedJob = useRef(false)
+  const [historyJob, setHistoryJob] = useState<AppDeliveryJob | null>(null)
+  const canReuseSession = /^[a-f0-9-]{36}$/.test(sessionId)
+  const [keepCurrentSession, setKeepCurrentSession] = useState(canReuseSession)
   const analysisViewActive = useRef(false)
   useEffect(() => {
     analysisViewActive.current = active && viewMode === 'wizard'
@@ -1088,6 +1100,7 @@ export function AppsPanel({
       setWizardNotice(null)
       setUpgradeTarget(upgradeApp ?? null)
       setPreviousJobId(prevJob?.id)
+      setKeepCurrentSession(canReuseSession)
       setAppName(upgradeApp?.name ?? prevJob?.name ?? '')
       setAppSlug(upgradeApp?.slug ?? prevJob?.slug ?? '')
       setSlugManual(Boolean(upgradeApp || prevJob))
@@ -1097,7 +1110,7 @@ export function AppsPanel({
       setReuseSourceVersion(reuseSource && upgradeApp ? prevJob?.version : undefined)
       setConfigSubTab('configs')
     },
-    [],
+    [canReuseSession],
   )
 
   const resumeWizardJob = useCallback(
@@ -1125,9 +1138,9 @@ export function AppsPanel({
 
   const openLinkedJob = useCallback(async (job: AppDeliveryJob, refresh = true) => {
     const fresh = refresh ? (await refreshWizardJob(job.id)) ?? job : job
-    if (fresh.status === 'verified') await openAppDetail(fresh.slug)
+    if (isHistoricalJob(fresh, knownApps)) setHistoryJob(fresh)
     else await resumeWizardJob(fresh, undefined, true)
-  }, [openAppDetail, refreshWizardJob, resumeWizardJob])
+  }, [knownApps, refreshWizardJob, resumeWizardJob])
 
   useEffect(() => {
     if (!api.appJobByAnalysisSession) return
@@ -1139,19 +1152,22 @@ export function AppsPanel({
       .catch(error => {
         if (active) setBannerError(readErrorMessage(error, '无法恢复与当前会话关联的任务'))
       })
-      .finally(() => {
-        if (active) setLoadingLinkedJob(false)
-      })
     return () => { active = false }
-  }, [api, contextId, sessionId])
+  }, [api, contextId, sessionId, refreshSignal])
 
-  const restorableLinkedJob = linkedJob && !isUpgradeTargetMissing(linkedJob, knownApps) ? linkedJob : null
-  const waitingForUpgradeCatalog = restorableLinkedJob?.upgrade === true && !knownApps && loadingList
   useEffect(() => {
-    if (loadingLinkedJob || waitingForUpgradeCatalog || !restorableLinkedJob || restoredLinkedJob.current) return
-    restoredLinkedJob.current = true
-    void openLinkedJob(restorableLinkedJob, false)
-  }, [restorableLinkedJob, waitingForUpgradeCatalog, loadingLinkedJob, openLinkedJob])
+    if (!active || !api.appJob) return
+    const id = prepareAnalysisNavigation?.takeRequestedJob?.(sessionId, contextId)
+    if (!id) return
+    let current = true
+    void api.appJob(id, contextId).then(raw => {
+      const job = parseJson<AppDeliveryJob | null>(raw, null)
+      if (current && job?.id === id && job.analysisSessionId === sessionId) void openLinkedJob(job, false)
+    }).catch(() => {
+      if (current) setBannerError('无法打开本次交付，请从应用列表继续')
+    })
+    return () => { current = false }
+  }, [active, api, contextId, navigationRevision, prepareAnalysisNavigation, sessionId])
 
   useEffect(() => {
     if (viewMode !== 'wizard' || wizardJob?.id !== linkedJob?.id || upgradeTarget || !(wizardJob?.upgrade || wizardJob?.published)) return
@@ -1197,6 +1213,7 @@ export function AppsPanel({
         description: appDescription.trim(),
         upgrade: upgradingStep1,
         previousJobId: previousJobId || undefined,
+        keepCurrentSession: canReuseSession && keepCurrentSession,
         modelSelection:
           selectedProvider && selectedModel
             ? {
@@ -1220,6 +1237,7 @@ export function AppsPanel({
       }
 
       setWizardJob(created)
+      if (created.analysisSessionId === sessionId) setLinkedJob(created)
       setWizardStep(2)
       void loadWorkspaceData(true)
 
@@ -1790,14 +1808,16 @@ export function AppsPanel({
   const linkedListJob = linkedJob && (wizardJob?.id === linkedJob.id
     ? wizardJob
     : jobs.find(job => job.id === linkedJob.id) ?? linkedJob)
+  const linkedHistory = jobs.filter(job => job.id !== linkedListJob?.id && job.analysisSessionId === sessionId && isHistoricalJob(job, knownApps))
+  if (linkedListJob && isHistoricalJob(linkedListJob, knownApps)) linkedHistory.unshift(linkedListJob)
 
   const resumableJob = useMemo(() => {
-    const candidate = jobs.find(job => showTaskBanner(job, knownApps))
+    const candidate = jobs.find(job => job.id !== linkedJob?.id && showTaskBanner(job, knownApps))
     if (!candidate) return null
     const token = `${candidate.id}:${candidate.status}`
     if (dismissedDraftToken === token) return null
     return candidate
-  }, [knownApps, dismissedDraftToken, jobs])
+  }, [knownApps, dismissedDraftToken, jobs, linkedJob?.id])
 
   const dismissDraftBanner = (job: AppDeliveryJob) => {
     const token = `${job.id}:${job.status}`
@@ -1864,6 +1884,18 @@ export function AppsPanel({
           </button>
         </div>
       )}
+
+      {linkedHistory.map(job => (
+        <div className="oa-draft-banner" key={job.id}>
+          <div><strong>{job.name}</strong> · {job.status === 'verified' ? t("apps.deliveryCompleted") : t("apps.historicalDelivery")}</div>
+          <div>
+            {apps.some(app => app.slug === job.slug) && (
+              <button type="button" className="oa-btn oa-btn-sm" onClick={() => void openAppDetail(job.slug)}>{t("apps.viewDeployedApp")}</button>
+            )}
+            <button type="button" className="oa-btn oa-btn-sm" onClick={() => setHistoryJob(job)}>{t("apps.viewDeliveryHistory")}</button>
+          </div>
+        </div>
+      ))}
 
       {resumableJob && resumableJob.id !== linkedJob?.id && (() => {
         const tone = jobStatusTone(resumableJob.status, resumableJob.userDisabled)
@@ -2237,6 +2269,15 @@ export function AppsPanel({
               </div>
 
               <div className="oa-form-card">
+                <div className="oa-field">
+                  <label className="oa-label" htmlFor={`${formId}-delivery-session`}>{t("apps.deliverySession")}</label>
+                  <select id={`${formId}-delivery-session`} className="oa-input"
+                    value={canReuseSession && keepCurrentSession ? 'current' : 'new'}
+                    onChange={event => setKeepCurrentSession(event.target.value === 'current')}>
+                    {canReuseSession && <option value="current">{t("apps.keepCurrentSession")}</option>}
+                    <option value="new">{t("apps.newDeliverySession")}</option>
+                  </select>
+                </div>
                 <div style={{ fontSize: 14, fontWeight: 650, color: '#0f172a', marginBottom: 4 }}>{t("apps.aiAnalysisModel")}</div>
                 <p className="oa-hint" style={{ marginBottom: 12 }}>
                   {t("apps.selectedAiHandlesAppAnalysisAdaptation")}
@@ -3862,9 +3903,17 @@ export function AppsPanel({
   return (
     <div className={`opc-apps-root${(viewMode === 'wizard' && wizardStep === 4) || (viewMode === 'detail' && detailTab === 'logs') ? ' oa-apps-log-view' : ''}`}>
       <style>{appsCss + paginationStyles}</style>
-      {viewMode === 'list' && (loadingLinkedJob || restorableLinkedJob && !restoredLinkedJob.current
-        ? <p role="status">正在查找当前会话的应用任务…</p>
-        : renderAppListView())}
+      {viewMode === 'list' && renderAppListView()}
+      <NoticeModal
+        open={Boolean(historyJob)}
+        variant="info"
+        title={t("apps.deliveryHistory")}
+        message={historyJob ? [
+          historyJob.name, historyJob.version != null ? `版本 ${historyJob.version}` : '',
+          historyJob.error, ...historyJob.events,
+        ].filter(Boolean).join('\n') : ''}
+        onClose={() => setHistoryJob(null)}
+      />
       {viewMode === 'wizard' && renderWizardView()}
       {viewMode === 'detail' && renderDetailView()}
       {viewMode === 'backups' && (
