@@ -1,12 +1,19 @@
 import type { Context } from '@deepseek-ai/cordis'
 import {
   attributionHeaders,
+  contentHasImage,
   LlmAdapter,
   LlmError,
+  offloadedImageText,
+  projectImagesForTextModel,
+  projectOffloadedImages,
+  ReasoningEffortId,
   type AdapterRegistrationHandle,
   type FinishReason,
   type GenerateOptions,
+  type ImageBlock,
   type LlmModelInfo,
+  type LlmModelReasoningInfo,
   type LlmProviderInfo,
   type LlmResolvedModelInfo,
   type ModelModality,
@@ -20,6 +27,18 @@ import type { OpcCore } from './core.ts'
 export const BENLAI_PROVIDER_ID = 'opc-benlai-ai'
 export const DEFAULT_BENLAI_PROVIDER_NAME = '本来 AI'
 export const DEFAULT_LITELLM_PUBLIC_URL = 'https://opc-litellm.benlai.com'
+
+const MINIMAX_FLASH_REASONING: LlmModelReasoningInfo = {
+  efforts: [
+    { id: ReasoningEffortId('low'), name: 'Low' },
+    { id: ReasoningEffortId('medium'), name: 'Medium' },
+    { id: ReasoningEffortId('high'), name: 'High' },
+    { id: ReasoningEffortId('xhigh'), name: 'Extra High' },
+    { id: ReasoningEffortId('max'), name: 'Max' },
+  ],
+}
+
+type ImageAttachmentReader = Pick<Context['attachments'], 'readImage'>
 
 export interface PlatformLlmModelDescriptor {
   id: string
@@ -39,11 +58,15 @@ export interface BenlaiLlmClient {
   token(): Promise<string>
   userId?(): string | undefined
   defaultLiteLLMUrl?(): string | undefined
+  attachments?(): ImageAttachmentReader | undefined
 }
+
+type OpenAIImage = { type: 'image_url'; image_url: { url: string } }
+type OpenAIContentPart = { type: 'text'; text: string } | OpenAIImage
 
 interface OpenAIMessage {
   role: 'system' | 'user' | 'assistant' | 'tool'
-  content?: string | null
+  content?: string | null | OpenAIContentPart[]
   tool_calls?: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>
   tool_call_id?: string
 }
@@ -60,19 +83,56 @@ function extractText(blocks: readonly RequestMessage['content'][number][]): stri
   return parts.join('\n')
 }
 
-function serializeMessages(options: GenerateOptions): OpenAIMessage[] {
+async function serializeMessages(
+  options: GenerateOptions,
+  supportsVision: boolean,
+  attachments: ImageAttachmentReader | undefined,
+): Promise<OpenAIMessage[]> {
+  const messages = supportsVision
+    ? projectOffloadedImages(options.messages, ref => offloadedImageText(ref))
+    : projectImagesForTextModel(options.messages)
+  const images = new Map<ImageBlock['attachment']['attachmentId'], OpenAIImage>()
+  const readImage = async (ref: ImageBlock['attachment']): Promise<OpenAIImage> => {
+    const cached = images.get(ref.attachmentId)
+    if (cached) return cached
+    if (!attachments) throw new LlmError('本来 AI 无法读取图片附件：附件服务不可用', 'UNSUPPORTED_CONTENT')
+    const stored = await attachments.readImage(ref, options.signal)
+    const part: OpenAIImage = {
+      type: 'image_url',
+      image_url: { url: `data:${stored.ref.mediaType};base64,${Buffer.from(stored.data).toString('base64')}` },
+    }
+    images.set(ref.attachmentId, part)
+    return part
+  }
+
   const out: OpenAIMessage[] = []
+  let toolImages: OpenAIContentPart[] = []
+  const flushToolImages = () => {
+    if (toolImages.length === 0) return
+    out.push({ role: 'user', content: toolImages })
+    toolImages = []
+  }
   if (typeof options.system === 'string' && options.system.length > 0) {
     out.push({ role: 'system', content: options.system })
   }
-  for (const msg of options.messages) {
+  for (const msg of messages) {
+    if (msg.role !== 'tool') flushToolImages()
     if (msg.role === 'system' || msg.role === 'developer') {
       const content = extractText(msg.content)
       if (content.length > 0) out.push({ role: 'system', content })
       continue
     }
     if (msg.role === 'user') {
-      out.push({ role: 'user', content: extractText(msg.content) })
+      if (!contentHasImage(msg.content)) {
+        out.push({ role: 'user', content: extractText(msg.content) })
+        continue
+      }
+      const content: OpenAIContentPart[] = []
+      for (const item of msg.content) {
+        if (item.type === 'text' && item.text.length > 0) content.push({ type: 'text', text: item.text })
+        if (item.type === 'image') content.push(await readImage(item.attachment))
+      }
+      out.push({ role: 'user', content })
       continue
     }
     if (msg.role === 'tool') {
@@ -81,6 +141,12 @@ function serializeMessages(options: GenerateOptions): OpenAIMessage[] {
         tool_call_id: msg.toolCallId,
         content: extractText(msg.content),
       })
+      if (contentHasImage(msg.content)) {
+        toolImages.push({ type: 'text', text: `Images from tool result ${msg.toolCallId}:` })
+        for (const item of msg.content) {
+          if (item.type === 'image') toolImages.push(await readImage(item.attachment))
+        }
+      }
       continue
     }
     if (msg.role === 'assistant') {
@@ -103,7 +169,14 @@ function serializeMessages(options: GenerateOptions): OpenAIMessage[] {
       out.push(entry)
     }
   }
+  flushToolImages()
   return out
+}
+
+function reasoningInfo(entry: PlatformLlmModelDescriptor | undefined): LlmModelReasoningInfo | undefined {
+  return entry?.model_name?.trim().toLowerCase() === 'minimax/minimax-m3.1-flash' && entry.supports_reasoning !== false
+    ? MINIMAX_FLASH_REASONING
+    : undefined
 }
 
 function mapHttpError(status: number, body: string): LlmError {
@@ -153,12 +226,14 @@ export class BenlaiLlmAdapter extends LlmAdapter {
 
   override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
     const entry = this.catalog.find(item => item.id === model)
+    const reasoning = reasoningInfo(entry)
     return {
       provider,
       id: model,
       name: entry?.name || model,
       ...(entry?.context_window && entry.context_window > 0 ? { context: { contextWindow: entry.context_window } } : {}),
       inputModalities: (entry?.supports_vision ? ['text', 'image'] : ['text']) as readonly ModelModality[],
+      ...(reasoning ? { reasoning } : {}),
     }
   }
 
@@ -210,13 +285,18 @@ export class BenlaiLlmAdapter extends LlmAdapter {
     if (!entry || !entry.api_key?.trim()) {
       throw new LlmError(`本来 AI 模型未配置或已失效：${options.model}`, 'AUTH', { status: 401 })
     }
+    const effort = options.reasoningEffort
+    if (effort !== undefined && !reasoningInfo(entry)?.efforts.some(level => level.id === effort)) {
+      throw new LlmError(`本来 AI 模型 ${options.model} 不支持推理档位 ${effort}`, 'UNSUPPORTED_REASONING_EFFORT')
+    }
     const endpoint = resolveDirectEndpoint(entry.base_url, this.defaultPublicUrl)
     const requestBody: Record<string, unknown> = {
       model: entry.model_name?.trim() || entry.id,
-      messages: serializeMessages(options),
+      messages: await serializeMessages(options, entry.supports_vision === true, this.client.attachments?.()),
       stream: true,
       stream_options: { include_usage: true },
     }
+    if (effort !== undefined) requestBody.reasoning_effort = effort
     const userId = this.client.userId?.()?.trim()
     if (userId) requestBody.user = userId
     if (options.tools && options.tools.length > 0) {
@@ -437,6 +517,7 @@ export function mountBenlaiLlmProvider(ctx: Context, auth: AuthManager, core: Op
     token: () => auth.token(),
     userId: () => auth.state.context?.subject,
     defaultLiteLLMUrl: () => process.env.LITELLM_PUBLIC_URL?.trim() || DEFAULT_LITELLM_PUBLIC_URL,
+    attachments: () => ctx.get('attachments'),
   })
   let registration: AdapterRegistrationHandle | undefined
   let active = false

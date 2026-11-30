@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import test from 'node:test'
-import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
+import { ReasoningEffortId, ToolCallId, type GenerateOptions, type ImageBlock, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { BENLAI_PROVIDER_ID, BenlaiLlmAdapter } from '../src/host/llm-provider.ts'
 
-test('BenlaiLlmAdapter loads KnowledgeQA models from platform-opc and streams directly to each model gateway', async () => {
+test('BenlaiLlmAdapter loads KnowledgeQA models from platform-opc and streams directly to each model gateway', async t => {
   let platformAuth = ''
   let platformChatCalls = 0
   let directAuth = ''
@@ -56,10 +56,11 @@ test('BenlaiLlmAdapter loads KnowledgeQA models from platform-opc and streams di
             context_window: 131072,
             max_tokens: 8192,
             supports_reasoning: true,
+            supports_vision: true,
           },
           {
             id: 'm-minimax',
-            model_name: 'minimax 3.1',
+            model_name: 'MiniMax/MiniMax-M3.1-Flash',
             name: '多模态模型（很贵）',
             base_url: directBaseUrl,
             api_key: 'sk-direct-minimax',
@@ -79,10 +80,25 @@ test('BenlaiLlmAdapter loads KnowledgeQA models from platform-opc and streams di
   const platformBaseUrl = `http://127.0.0.1:${platformAddr.port}`
 
   try {
+    const imageData = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6lK4AAAAASUVORK5CYII=', 'base64')
+    const attachment = {
+      attachmentId: 'sha256:fixture' as ImageBlock['attachment']['attachmentId'],
+      mediaType: 'image/png',
+      bytes: imageData.length,
+      width: 1,
+      height: 1,
+    } satisfies ImageBlock['attachment']
+    const readImages: ImageBlock['attachment'][] = []
     const adapter = new BenlaiLlmAdapter({
       baseUrl: () => platformBaseUrl,
       token: async () => 'platform-access-token',
       userId: () => 'emp-001',
+      attachments: () => ({
+        async readImage(ref) {
+          readImages.push(ref)
+          return { ref, data: imageData }
+        },
+      }),
     })
 
     const count = await adapter.refreshModels()
@@ -145,6 +161,60 @@ test('BenlaiLlmAdapter loads KnowledgeQA models from platform-opc and streams di
     const finish = streamed.at(-1)
     assert.ok(finish && finish.type === 'finish')
     assert.equal(finish.reason.kind, 'tool-calls')
+
+    const run = async (input: GenerateOptions) => {
+      for await (const _ of adapter.stream(input)) {}
+      return directChatBody
+    }
+    await t.test('sends user and tool images in multimodal content without interrupting consecutive tool results', async () => {
+      const callId = ToolCallId('read-screenshot')
+      const otherCallId = ToolCallId('read-metadata')
+      const image: ImageBlock = { type: 'image', attachment }
+      const payload = await run({
+        ...options,
+        system: undefined,
+        messages: [
+          { role: 'user', content: [image, { type: 'text', text: 'Read the screenshot' }] },
+          {
+            role: 'assistant',
+            source: { kind: 'model', provider: BENLAI_PROVIDER_ID, model: 'm-auto' },
+            content: [
+              { type: 'tool-call', id: callId, name: 'read_image', arguments: '{}' },
+              { type: 'tool-call', id: otherCallId, name: 'metadata', arguments: '{}' },
+            ],
+          },
+          { role: 'tool', toolCallId: callId, content: [{ type: 'text', text: 'Tool output' }, image] },
+          { role: 'tool', toolCallId: otherCallId, content: [{ type: 'text', text: 'Metadata output' }] },
+          { role: 'user', content: [{ ...image, offloaded: true }, { type: 'text', text: 'Use the last screenshot' }] },
+        ],
+      })
+      const imagePart = { type: 'image_url', image_url: { url: `data:image/png;base64,${imageData.toString('base64')}` } }
+      assert.deepEqual(payload.messages[0], {
+        role: 'user', content: [imagePart, { type: 'text', text: 'Read the screenshot' }],
+      })
+      assert.deepEqual(payload.messages.slice(2, 4), [
+        { role: 'tool', tool_call_id: callId, content: 'Tool output' },
+        { role: 'tool', tool_call_id: otherCallId, content: 'Metadata output' },
+      ])
+      assert.equal(payload.messages[4].role, 'user')
+      assert.deepEqual(payload.messages[4].content.filter((part: { type: string }) => part.type === 'image_url'), [imagePart])
+      assert.match(payload.messages[5].content, /image omitted to fit request image limits/)
+      assert.deepEqual(readImages, [attachment])
+    })
+
+    await t.test('advertises only verified reasoning levels and sends the selected level to the model gateway', async () => {
+      const minimax = await adapter.resolveModel(BENLAI_PROVIDER_ID, 'm-minimax')
+      assert.deepEqual(minimax.reasoning?.efforts.map(effort => effort.id), ['low', 'medium', 'high', 'xhigh', 'max'])
+      assert.equal(resolved.reasoning, undefined)
+      const payload = await run({ ...options, model: 'm-minimax', reasoningEffort: ReasoningEffortId('xhigh') })
+      assert.equal(payload.model, 'MiniMax/MiniMax-M3.1-Flash')
+      assert.equal(payload.reasoning_effort, 'xhigh')
+      assert.equal((await run({ ...options, model: 'm-minimax' })).reasoning_effort, undefined)
+      await assert.rejects(
+        run({ ...options, reasoningEffort: ReasoningEffortId('high') }),
+        { code: 'UNSUPPORTED_REASONING_EFFORT' },
+      )
+    })
   } finally {
     await new Promise<void>(resolve => platformServer.close(() => resolve()))
     await new Promise<void>(resolve => directGateway.close(() => resolve()))
