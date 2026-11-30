@@ -1161,6 +1161,19 @@ export const appsCss = `
   padding: 4px 8px;
   font-size: 12px;
 }
+.oa-cfg-values {
+  gap: 5px 10px;
+}
+@media (width > 720px) {
+  .oa-cfg-values > .oa-field {
+    display: grid;
+    grid-row: span 2;
+    grid-template-rows: subgrid;
+  }
+  .oa-cfg-values > .oa-config-field-warning {
+    grid-column: 2;
+  }
+}
 .oa-cfg-col-label {
   display: flex;
   align-items: center;
@@ -1169,22 +1182,25 @@ export const appsCss = `
   font-size: 11.5px;
   color: var(--oa-muted);
 }
-.oa-cfg-secret-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 11.5px;
-  color: var(--oa-muted);
-  cursor: pointer;
+.oa-cfg-col-label > :first-child {
+  white-space: nowrap;
 }
-.oa-cfg-input-wrap {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.oa-cfg-input-wrap > input {
-  flex: 1;
+.oa-cfg-col-label > .oa-hint {
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+.oa-cfg-effective-label {
+  font-weight: 600;
+  color: var(--oa-ink);
+}
+.oa-cfg-value-input {
+  height: 34px;
+  min-width: 0;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+.oa-cfg-value-input.oa-cfg-bound-value {
+  color: var(--oa-accent);
 }
 .oa-cfg-readonly {
   min-height: 34px;

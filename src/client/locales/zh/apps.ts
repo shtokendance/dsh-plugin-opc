@@ -132,8 +132,6 @@ export const apps = {
   "apps.config.originalValue": "{key} 原始值",
   "apps.config.newItem": "新增项",
   "apps.config.effectiveValue": "部署生效值",
-  "apps.config.manualInputForGroup": "整组改为手填",
-  "apps.config.manualInput": "改为手填",
   "apps.config.value": "{key} 配置值",
   "apps.config.injectedBy": "由「{name}」注入 · {key}",
   "apps.config.enterValue": "请输入配置值",

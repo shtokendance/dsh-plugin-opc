@@ -134,8 +134,6 @@ export const apps = {
   "apps.config.originalValue": "{key} original value",
   "apps.config.newItem": "New item",
   "apps.config.effectiveValue": "Effective Value",
-  "apps.config.manualInputForGroup": "Manual input for group",
-  "apps.config.manualInput": "Manual input",
   "apps.config.value": "{key} value",
   "apps.config.injectedBy": "Injected by \"{name}\" · {key}",
   "apps.config.enterValue": "Enter value",
