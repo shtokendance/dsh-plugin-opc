@@ -141,6 +141,7 @@ export function AppDeleteModal({
           app.slug,
           JSON.stringify({
             purgeVolumes: true,
+            draftId: app.status === 'draft' ? app.id : undefined,
             exportMode: hasMounts ? exportMode : 'no_volumes',
             backupId: exportMode === 'export_and_delete' ? backup?.id : undefined,
           }),
