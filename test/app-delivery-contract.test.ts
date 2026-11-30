@@ -118,13 +118,21 @@ test('AI resource bindings are checked before Step 3 and carried into its config
       async write() {},
     })
     let values = { APP_HOST: 'fixture-cache.internal', APP_PORT: '6379' }
-    delivery.platform = async path => {
+    let prepared = 0
+    const dedicated = { id: 'appdb-fixture--00000000000000000000000000000001', name: '应用专属库', type: 'postgres', env_keys: ['PGHOST', 'PGDATABASE'] }
+    delivery.platform = async (path, _expected, options) => {
       if (path === '/resources') {
         return { resources: [
           { id: 'shared-cache', name: 'Cache', type: 'redis', is_default: true, env_keys: ['CACHE_HOST', 'CACHE_PORT'] },
+          { id: 'shared-pg', name: 'PostgreSQL', type: 'postgres', is_default: true, provision_per_application: true, env_keys: dedicated.env_keys },
           { id: 'site-volume', name: 'Volume', type: 'docker-volume', is_default: true, env_keys: [] },
           { id: 'site-oss', name: 'OSS', type: 'aliyun-oss-volume', env_keys: [] },
         ] }
+      }
+      if (path === '/fixture/postgres-resource') {
+        assert.deepEqual(options?.body, { resource_id: 'shared-pg' })
+        prepared++
+        return dedicated
       }
       if (path === '/fixture/config-values') return { values }
       throw new Error(`Unexpected test API path: ${path}`)
@@ -195,6 +203,22 @@ test('AI resource bindings are checked before Step 3 and carried into its config
     const edited = mergeJobConfigs(view, { rows: [{ key: 'APP_HOST', value: 'my-cache.internal', value_source: 'manual' }] })
     assert.equal(edited.configs[0].value, 'my-cache.internal')
     assert.equal(edited.configs[0].resource_id, undefined)
+    assert.equal(prepared, 0)
+
+    const migrateToPlatform = structuredClone(proposal)
+    migrateToPlatform.contract.configs[0].resource_id = 'shared-pg'
+    migrateToPlatform.contract.configs[0].resource_key = 'PGHOST'
+    migrateToPlatform.contract.configs[1].resource_id = 'shared-pg'
+    migrateToPlatform.contract.configs[1].resource_key = 'PGDATABASE'
+    values = { APP_HOST: 'fixture-pg.internal', APP_PORT: 'app_fixture_0001' }
+    const postgresJob = newJob()
+    await submit(postgresJob, migrateToPlatform)
+    const postgresRows = await delivery.previewDeliveryConfig(postgresJob, root, 'fixture', signal)
+    assert.equal(prepared, 1)
+    assert.deepEqual(postgresRows.map(row => [row.resource_id, row.value]), [
+      [dedicated.id, 'fixture-pg.internal'],
+      [dedicated.id, 'app_fixture_0001'],
+    ])
   } finally {
     await rm(workspace, { recursive: true, force: true })
   }

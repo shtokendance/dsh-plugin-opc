@@ -2189,6 +2189,59 @@ test('attachAppAgent keeps the same session for deployment preparation and post-
   }
 })
 
+test('skill delivery excludes workspace metadata from directory and ZIP uploads while preserving application inputs', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'opc-bundle-metadata-'))
+  try {
+    const url = 'http://test-app.apps.opc.test'
+    const metadata = [
+      'src/.git', 'src/.idea/workspace.xml', 'src/.worktrees/copy.py', 'src/.git-worktrees/copy.py',
+      'src/.vscode/settings.json', 'src/.pytest_cache/state', 'src/.ruff_cache/state', 'src/.gradle/state',
+    ]
+    const inputs = {
+      'src/main.py': 'def lookup():\n    return {"ok": True}\n',
+      'src/.env': 'APP_MODE=fixture\n',
+      'src/migrations/001.sql': 'SELECT 1;\n',
+      'src/data/seed.json': '{"records":[]}\n',
+    }
+    const files = { 'README.md': 'fixture\n', ...Object.fromEntries(metadata.map(path => [path, 'local metadata\n'])), ...inputs }
+    const source = join(home, 'app')
+    for (const [path, content] of Object.entries(files)) {
+      const target = join(source, path)
+      await mkdir(dirname(target), { recursive: true })
+      await writeFile(target, content)
+    }
+    const zip = join(home, 'app.zip')
+    await writeFile(zip, zipSync(Object.fromEntries(Object.entries(files).map(([path, text]) => [path, strToU8(text)]))))
+
+    const base = proposal(url)
+    const plan = {
+      ...base,
+      delivery_format: 1,
+      skill_markdown: '# 查询记录\n',
+      changes: [{ ...base.changes[0], content: 'FROM python:3.11-alpine\nCOPY src /app\nCMD ["python", "/app/main.py"]\n' }],
+      contract: {
+        ...base.contract,
+        build_context: ['Dockerfile', 'src'],
+        apis: [{ ...base.contract.apis[0], evidence: ['src/main.py:1'] }],
+        storage_mounts: [],
+      },
+    }
+    for (const [kind, importPath] of [['directory', source], ['zip', zip]]) {
+      const root = join(home, kind)
+      await worker({ action: 'prepare', root, source: importPath, slug: 'test-app', url })
+      await worker({ action: 'bundle', root, revision: 'r1', proposal: plan, dockerfile_only: true })
+      const archive = join(root, 'r1', 'bundle', 'app.tar')
+      const { stdout } = await promisify(execFile)('python3', ['-c',
+        'import json, sys, tarfile\nwith tarfile.open(sys.argv[1]) as archive:\n    print(json.dumps(sorted(archive.getnames())))', archive])
+      assert.deepEqual(JSON.parse(stdout), ['Dockerfile', 'captain-definition', ...Object.keys(inputs)].sort(), kind)
+    }
+    await writeFile(join(source, 'src', '.worktrees', 'old.db-wal'), 'local metadata\n')
+    await worker({ action: 'prepare', root: join(home, 'directory-with-stale-cache'), source, slug: 'test-app', url })
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
 test('skill delivery bundles authored files, explicit mounts and the submitted skill without legacy enrichment', async () => {
   const root = await mkdtemp(join(tmpdir(), 'opc-skill-delivery-'))
   try {

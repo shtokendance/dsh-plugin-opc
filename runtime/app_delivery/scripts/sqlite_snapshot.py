@@ -103,18 +103,23 @@ def snapshot_database(source, target, timeout_seconds=30):
         raise ValueError('无法生成一致的 SQLite 快照，请关闭应用后重新导出') from error
 
 
-def validate_sidecars(source):
-    for item in Path(source).rglob('*'):
-        if item.is_symlink():
-            raise ValueError('source contains symlink')
-        if not item.is_file():
-            continue
-        if item.name.endswith('-wal'):
-            database = item.with_name(item.name[:-4])
-            if not database.is_file() or not is_sqlite(database):
-                raise ValueError('发现缺少原数据库的 WAL 文件：' + item.name)
-        if item.name.endswith('-journal') and item.stat().st_size:
-            raise ValueError('存在数据库事务日志，请关闭原应用后重新导出：' + item.name)
+def validate_sidecars(source, excluded=()):
+    for parent, dirs, names in os.walk(source, followlinks=False):
+        dirs[:] = [name for name in dirs if name not in excluded]
+        for name in (*dirs, *names):
+            if name in excluded:
+                continue
+            item = Path(parent) / name
+            if item.is_symlink():
+                raise ValueError('source contains symlink')
+            if not item.is_file():
+                continue
+            if name.endswith('-wal'):
+                database = item.with_name(name[:-4])
+                if not database.is_file() or not is_sqlite(database):
+                    raise ValueError('发现缺少原数据库的 WAL 文件：' + name)
+            if name.endswith('-journal') and item.stat().st_size:
+                raise ValueError('存在数据库事务日志，请关闭原应用后重新导出：' + name)
 
 
 def normalize_extracted_databases(source):

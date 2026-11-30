@@ -32,7 +32,12 @@ LABEL = "com.opc.app-adapter.run"
 APP_TAR_MTIME = 946684800  # 2000-01-01 UTC
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SLUG = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
-EXCLUDED = {".git", ".svn", ".hg", ".claude", "node_modules", ".venv", "venv", "__pycache__", ".idea", "__MACOSX", ".DS_Store"}
+EXCLUDED = {
+    ".git", ".svn", ".hg", ".worktrees", ".git-worktrees",
+    ".idea", ".vscode", ".vs", ".fleet", ".claude",
+    "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".gradle",
+    "__MACOSX", ".DS_Store", "Thumbs.db",
+}
 # SQLite engine automatically generates transient WAL/SHM files during readonly inspections
 TRANSIENT_FILE_SUFFIXES = {".sqlite-shm", ".sqlite-wal", ".sqlite3-shm", ".sqlite3-wal", ".db-shm", ".db-wal"}
 SECRET_KEY = r"(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key(?:id|secret)?|client[_-]?secret|token|dsn|connectionstring)"
@@ -224,7 +229,7 @@ def scan_directory(work_dir, source_dir, slug, url):
     source = Path(source_dir).resolve()
     require(source.is_dir() and not source.is_symlink(), "source directory does not exist")
     require(not work.is_relative_to(source), "work directory must be outside the source directory")
-    validate_sidecars(source)
+    validate_sidecars(source, EXCLUDED)
     files, findings = inspect_source(source)
     work.mkdir(parents=True, mode=0o700)
     inventory = {
@@ -253,7 +258,7 @@ def snapshot_directory(source_dir, target_work, review_dir):
     target = Path(target_work).resolve()
     require(source.is_dir() and not source.is_symlink(), "source directory does not exist")
     require(not target.is_relative_to(source), "work directory must be outside the source directory")
-    validate_sidecars(source)
+    validate_sidecars(source, EXCLUDED)
     target.mkdir(parents=True, exist_ok=True, mode=0o700)
     dest_source = target / "source"
     dest_source.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -309,7 +314,7 @@ def prepare(args):
         with tempfile.TemporaryDirectory(prefix="opc-adapter-directory-") as temp:
             snapshot = Path(temp) / "source.zip"
             count, total = 0, 0
-            validate_sidecars(archive)
+            validate_sidecars(archive, EXCLUDED)
             with zipfile.ZipFile(snapshot, "w", zipfile.ZIP_DEFLATED) as z:
                 for parent, dirs, names in os.walk(archive, followlinks=False):
                     dirs[:] = sorted(d for d in dirs if d not in EXCLUDED)

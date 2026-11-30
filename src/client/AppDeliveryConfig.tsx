@@ -360,7 +360,7 @@ export function AppDeliveryConfig({
                   className="oa-input oa-mono oa-cfg-readonly"
                 />
               </div>
-            ) : selected || (onlineRuntime && item.resource_id) ? (
+            ) : (selected || (onlineRuntime && item.resource_id)) && !canEditRuntimeValue ? (
               <input
                 aria-label={t("apps.config.value", { key: item.key })}
                 {...valueIssueProps}
@@ -378,7 +378,7 @@ export function AppDeliveryConfig({
                   type="text"
                   disabled={!onlineRuntime && readOnly}
                   readOnly={onlineRuntime && !canEditRuntimeValue}
-                  value={item.value}
+                  value={onlineRuntime ? item.effective_value ?? item.value : item.value}
                   placeholder={
                     onlineRuntime
                       ? item.required ? t("apps.config.enterValue") : t("apps.config.optional")
@@ -398,7 +398,9 @@ export function AppDeliveryConfig({
                     update(index, {
                       ...item,
                       value: e.target.value,
+                      effective_value: undefined,
                       resource_id: undefined,
+                      resource_key: undefined,
                       local_connection_confirmed: false,
                       value_source: 'manual',
                     })
