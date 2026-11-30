@@ -63,6 +63,7 @@ type RuntimeCommand = {
   base_version?: number
   base_config_revision?: string
   changes?: Record<string, string>
+  container_port?: number
 }
 function runtimeOperationBusy(operation?: RuntimeOperation | null) {
   return Boolean(operation && ['pending', 'restarting', 'checking', 'restoring'].includes(operation.state))
@@ -3037,11 +3038,14 @@ export function AppsPanel({
     const runtimeOriginals = detailApp.app_config ?? []
     const editableRuntimeKeys = new Set(runtimeEditable && !runtimeSubmitting ? onlineRuntime.editable_keys : [])
     const runtimeChanges = Object.fromEntries(runtimeOriginals
-      .filter(item => onlineRuntime?.editable_keys.includes(item.key) && Object.hasOwn(runtimeDraft, item.key) && item.value !== runtimeDraft[item.key])
+      .filter(item => onlineRuntime?.editable_keys.includes(item.key) && Object.hasOwn(runtimeDraft, item.key) && (item.effective_value ?? item.value) !== runtimeDraft[item.key])
       .map(item => [item.key, runtimeDraft[item.key]]))
     const runtimeConfigs = runtimeOriginals.map(item =>
-      Object.hasOwn(runtimeChanges, item.key) ? { ...item, value: runtimeChanges[item.key], value_source: 'manual' } : item)
+      Object.hasOwn(runtimeChanges, item.key) ? { ...item, value: runtimeChanges[item.key], effective_value: undefined, resource_id: undefined, resource_key: undefined, value_source: 'manual' } : item)
     const runtimeBaseline = { base_version: detailApp.current_version, base_config_revision: onlineRuntime?.config_revision }
+    const runtimePort = Number(editPort)
+    const runtimePortValid = Number.isInteger(runtimePort) && runtimePort >= 1 && runtimePort <= 65535
+    const runtimePortChanged = runtimePort !== detailApp.container_port
     const logView = detailTab === 'logs'
     const detailLog = formatLogOutput(detailLogsData[detailLogsSubTab])
     const logSummary = detailLogsSubTab === 'runtime' ? t("apps.containerOutputLast500Lines")
@@ -3285,8 +3289,9 @@ export function AppsPanel({
                   <div className="oa-runtime-actions">
                     <button type="button" className="oa-btn oa-btn-xs" onClick={() => setShowRuntimeHistory(value => !value)} aria-expanded={showRuntimeHistory}>{t("apps.configHistory")}</button>
                     <button type="button" className="oa-btn oa-btn-xs" disabled={runtimeBlocked} onClick={() => startWizardNew(detailApp, activeLocalJob, true)}>{t("apps.aiAnalyzeConfigUpdate")}</button>
-                    <button type="button" className="oa-btn oa-btn-primary" disabled={!runtimeEditable || runtimeSubmitting || !Object.keys(runtimeChanges).length}
-                      onClick={() => void submitRuntimeChange(detailApp, { kind: 'config', ...runtimeBaseline, changes: runtimeChanges })}>{t("apps.saveAndRestart")}</button>
+                    <button type="button" className="oa-btn oa-btn-primary" disabled={!runtimeEditable || runtimeSubmitting || !runtimePortValid || (!runtimePortChanged && !Object.keys(runtimeChanges).length)}
+                      onClick={() => void submitRuntimeChange(detailApp, { kind: 'config', ...runtimeBaseline, changes: runtimeChanges,
+                        container_port: runtimePortChanged ? runtimePort : undefined })}>{t("apps.saveAndRestart")}</button>
                   </div>
                 ) : requiresAIUpdate ? (
                   <button type="button" className="oa-btn oa-btn-primary" disabled={detailBusy}
@@ -3319,11 +3324,11 @@ export function AppsPanel({
               <div className="oa-field" style={{ maxWidth: 260 }}>
                 <label className="oa-label" htmlFor={`${formId}-edit-port`}>{t("apps.containerListenPort")}</label>
                 <input id={`${formId}-edit-port`}
-                  className={`oa-input oa-mono${onlineRuntime ? ' oa-cfg-readonly' : ''}`}
+                  className={`oa-input oa-mono${onlineRuntime && !runtimeEditable ? ' oa-cfg-readonly' : ''}`}
                   type="number"
                   min={1}
                   max={65535}
-                  readOnly={Boolean(onlineRuntime)}
+                  readOnly={Boolean(onlineRuntime && (!runtimeEditable || runtimeSubmitting))}
                   disabled={!onlineRuntime && (readOnly || requiresAIUpdate)}
                   value={editPort}
                   onChange={e => setEditPort(e.target.value)}
@@ -3334,13 +3339,13 @@ export function AppsPanel({
                 configs={onlineRuntime ? runtimeConfigs : editConfigs}
                 originals={runtimeOriginals}
                 resources={resources}
-                lockedPort={onlineRuntime ? detailApp.container_port : undefined}
+                lockedPort={onlineRuntime ? runtimePortValid ? runtimePort : detailApp.container_port : undefined}
                 runtimeEditableKeys={onlineRuntime ? editableRuntimeKeys : undefined}
                 onChange={next => {
                   if (onlineRuntime) {
                     setRuntimeDraft(Object.fromEntries(next
                       .filter(item => editableRuntimeKeys.has(item.key))
-                      .map(item => [item.key, item.value])))
+                      .map(item => [item.key, item.effective_value ?? item.value])))
                   } else if (!readOnly && !requiresAIUpdate) setEditConfigs(next)
                 }}
                 readOnly={Boolean(onlineRuntime) || readOnly || requiresAIUpdate}

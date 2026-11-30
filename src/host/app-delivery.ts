@@ -771,7 +771,7 @@ export class AppDelivery {
     }
   }
   async platform(path: string, expected: string, options: { method?: string; body?: unknown; form?: FormData; query?: Record<string, string>; download?: boolean; stream?: boolean; signal?: AbortSignal } = {}): Promise<any> {
-    if (!/^\/(?:check-slug|resources|dockerfile-templates|publish|deliveries|backups(?:\/[A-Za-z0-9_-]+(?:\/download)?)?|[a-z][a-z0-9-]*(?:\/(?:logs|versions(?:\/[0-9]+\/artifacts\/(?:app\.tar|skill\.zip|Dockerfile|manifest\.json|delivery\.json|confirmed-deployment\.json))?|deliveries(?:\/[a-f0-9-]+\/artifacts\/(?:app\.tar|skill\.zip|delivery\.json))?|database-schema|metrics|storage(?:\/backups?)?|recheck|verify|rollback|migrate-data|config|config-values|runtime-management|requests\/[A-Za-z0-9_-]+(?:\/(?:assessment|rehearsal|probe|cancel))?))?)?$/.test(path)) throw new Error('不支持的应用操作')
+    if (!/^\/(?:check-slug|resources|dockerfile-templates|publish|deliveries|backups(?:\/[A-Za-z0-9_-]+(?:\/download)?)?|[a-z][a-z0-9-]*(?:\/(?:logs|versions(?:\/[0-9]+\/artifacts\/(?:app\.tar|skill\.zip|Dockerfile|manifest\.json|delivery\.json|confirmed-deployment\.json))?|deliveries(?:\/[a-f0-9-]+\/artifacts\/(?:app\.tar|skill\.zip|delivery\.json))?|database-schema|postgres-resource|metrics|storage(?:\/backups?)?|recheck|verify|rollback|migrate-data|config|config-values|runtime-management|requests\/[A-Za-z0-9_-]+(?:\/(?:assessment|rehearsal|probe|cancel))?))?)?$/.test(path)) throw new Error('不支持的应用操作')
     const scope = this.scope(expected)
     const token = await this.core.auth.token(); scope.assertCurrent()
     const url = new URL('/integration/v1/apps' + (path === '/' ? '' : path), this.core.auth.http.base)
@@ -1171,7 +1171,7 @@ export class AppDelivery {
     const catalog = authored
       ? await this.platform('/resources', expected, { query: { slug: job.slug } })
       : undefined
-    const resources = catalog?.resources
+    let resources: AppDocument[] | undefined = catalog?.resources
     const values = job.configDraft ? await this.credentials.read(`draft-${id}`) : {}
     const origAll = await this.credentials.read(`orig-${id}`)
     scope.assertCurrent()
@@ -1179,6 +1179,13 @@ export class AppDelivery {
     if (catalog?.visible_config_values === true && Array.isArray(resources)) {
       const declarations: AppDocument[] = job.proposal?.contract?.configs ?? []
       const expectedKeys = new Set<string>(declarations.flatMap(c => [c.key, c.resource_key].filter(Boolean)))
+      const readyResources = new Map<string, AppDocument>()
+      for (const resource of resources) {
+        const selected = resource.provision_per_application === true && resource.env_keys?.some((key: string) => expectedKeys.has(key))
+          ? await this.prepareApplicationPostgres(job.slug, resource.id, expected, scope.signal) : resource
+        readyResources.set(selected.id, selected)
+      }
+      resources = [...readyResources.values()]
       const requested = resources.flatMap((resource: AppDocument, index: number) =>
         (resource.env_keys ?? []).filter((key: string) => expectedKeys.has(key)).map((key: string) => ({
           key: `R${index}_${key}`, resource_id: resource.id, resource_key: key, index,
@@ -1326,6 +1333,24 @@ export class AppDelivery {
     } }, scope.signal)
   }
 
+  private async prepareApplicationPostgres(slug: string, resourceId: string, expected: string, signal?: AbortSignal) {
+    const resource = await this.platform(`/${slug}/postgres-resource`, expected, { body: { resource_id: resourceId }, signal })
+    if (typeof resource.id !== 'string' || !Array.isArray(resource.env_keys)) throw new Error('Platform 未返回有效的 PostgreSQL 资源')
+    return resource
+  }
+
+  private async bindApplicationPostgres(slug: string, configs: AppDocument[], resources: AppDocument[], expected: string, signal?: AbortSignal) {
+    const allocated = new Map<string, AppDocument>()
+    for (const resource of resources.filter(item => item.provision_per_application === true && configs.some(config => config.resource_id === item.id))) {
+      allocated.set(resource.id, await this.prepareApplicationPostgres(slug, resource.id, expected, signal))
+    }
+    for (const config of configs) {
+      const resource = allocated.get(config.resource_id)
+      if (resource) config.resource_id = resource.id
+    }
+    return allocated
+  }
+
   private async validateProposedResources(job: DeliveryJob, contract: AppDocument, expected: string, existingMounts: AppDocument[], signal: AbortSignal) {
     const bindings: AppDocument[] = (contract.configs ?? []).filter((config: AppDocument) => config.resource_id)
     const previous = new Map(existingMounts.map(mount => [mount.container_path, mount]))
@@ -1345,6 +1370,14 @@ export class AppDelivery {
     })
     if (!Array.isArray(resources)) throw new Error('Platform 未返回有效的资源目录，请重新读取 resources。')
     const byId = new Map(resources.map(resource => [resource.id, resource]))
+    const allocated = await this.bindApplicationPostgres(job.slug, bindings, resources, expected, signal)
+    for (const resource of allocated.values()) byId.set(resource.id, resource)
+    if (allocated.size && Array.isArray(contract.resources)) {
+      contract.resources = contract.resources.map((resource: AppDocument) => {
+        const dedicated = allocated.get(resource.id)
+        return dedicated ? { ...resource, id: dedicated.id, type: dedicated.type } : resource
+      })
+    }
     const errors: string[] = []
     const readable: AppDocument[] = []
     for (const row of bindings) {
@@ -1776,9 +1809,11 @@ export class AppDelivery {
     if (needsDefaultMountResolution && job.proposal!.delivery_format === 1) {
       throw new Error('新增挂载必须使用 AI 方案声明的资源，或由用户在核对页选择')
     }
-    const ids = [...new Set(configs.flatMap(c => c.resource_id ? [c.resource_id] : []))].sort()
-    const available: AppDocument[] = ids.length || Object.keys(storageBindings).length || needsDefaultMountResolution
+    const available: AppDocument[] = configs.some(c => c.resource_id) || Object.keys(storageBindings).length || needsDefaultMountResolution
       ? (await this.platform('/resources', expected, { query: { slug: job.slug } })).resources ?? [] : []
+    const allocated = await this.bindApplicationPostgres(job.slug, configs, available, expected)
+    const effectiveResources = [...available, ...allocated.values()]
+    const ids = [...new Set(configs.flatMap(c => c.resource_id ? [c.resource_id] : []))].sort()
     if (needsDefaultMountResolution) {
       for (const mount of declaredMounts) {
         if (storageBindings[mount.container_path] || existingMounts.some(old => old.container_path === mount.container_path)) continue
@@ -1805,7 +1840,7 @@ export class AppDelivery {
       return { ...declaration, resource_id: storageBindings[mount.container_path] }
     })
     for (const item of configs) {
-      if (item.resource_id && (item.value || !available.some(r => r.id === item.resource_id && r.env_keys?.includes(item.resource_key || item.key)))) {
+      if (item.resource_id && (item.value || !effectiveResources.some(r => r.id === item.resource_id && r.env_keys?.includes(item.resource_key || item.key)))) {
         throw new Error(`配置项的资源选择无效：${item.key}`)
       }
       if (job.proposal!.delivery_format !== 1 && !item.resource_id &&
