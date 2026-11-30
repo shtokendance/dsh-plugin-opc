@@ -520,7 +520,6 @@ export function AppsPanel({
   const [linkedJob, setLinkedJob] = useState<AppDeliveryJob | null>(null)
   const [historyJob, setHistoryJob] = useState<AppDeliveryJob | null>(null)
   const canReuseSession = /^[a-f0-9-]{36}$/.test(sessionId)
-  const [keepCurrentSession, setKeepCurrentSession] = useState(canReuseSession)
   const analysisViewActive = useRef(false)
   useEffect(() => {
     analysisViewActive.current = active && viewMode === 'wizard'
@@ -754,6 +753,8 @@ export function AppsPanel({
   const selectedModelGroup = modelGroups.find(g => g.id === selectedProvider)
   const selectedModelItem = selectedModelGroup?.models.find(m => m.id === selectedModel)
   const availableEfforts = selectedModelItem?.reasoning?.efforts ?? []
+  const keepCurrentSession = canReuseSession && selectedProvider === ''
+  const canUseAnalysisModel = keepCurrentSession || Boolean(selectedModelItem)
 
   // Debounced slug check in Step 1 (new app only)
   useEffect(() => {
@@ -1100,7 +1101,9 @@ export function AppsPanel({
       setWizardNotice(null)
       setUpgradeTarget(upgradeApp ?? null)
       setPreviousJobId(prevJob?.id)
-      setKeepCurrentSession(canReuseSession)
+      setSelectedProvider('')
+      setSelectedModel('')
+      setSelectedEffort('')
       setAppName(upgradeApp?.name ?? prevJob?.name ?? '')
       setAppSlug(upgradeApp?.slug ?? prevJob?.slug ?? '')
       setSlugManual(Boolean(upgradeApp || prevJob))
@@ -1110,7 +1113,7 @@ export function AppsPanel({
       setReuseSourceVersion(reuseSource && upgradeApp ? prevJob?.version : undefined)
       setConfigSubTab('configs')
     },
-    [canReuseSession],
+    [],
   )
 
   const resumeWizardJob = useCallback(
@@ -1195,8 +1198,8 @@ export function AppsPanel({
       setWizardError('该应用标识已被占用，请更换其他标识')
       return
     }
-    if (selectedProvider && !selectedModelItem) {
-      setWizardError('请选择此次交付的 AI 模型，或沿用当前会话模型')
+    if (!canUseAnalysisModel) {
+      setWizardError(t("apps.selectDeliveryModel"))
       return
     }
     if (!reuseSourceVersion && !sourcePath.trim()) {
@@ -1213,7 +1216,7 @@ export function AppsPanel({
         description: appDescription.trim(),
         upgrade: upgradingStep1,
         previousJobId: previousJobId || undefined,
-        keepCurrentSession: canReuseSession && keepCurrentSession,
+        keepCurrentSession,
         modelSelection:
           selectedProvider && selectedModel
             ? {
@@ -2079,7 +2082,7 @@ export function AppsPanel({
       appName.trim().length > 0 &&
       slugValid &&
       (upgradingStep1 || slugCheck.available !== false) &&
-      (!selectedProvider || Boolean(selectedModelItem)) &&
+      canUseAnalysisModel &&
       Boolean(reuseSourceVersion || sourcePath.trim())
 
     const dockerfile = preparedDockerfile?.jobId === wizardJob?.id && preparedDockerfile?.artifactHash === wizardJob?.artifactHash
@@ -2269,75 +2272,64 @@ export function AppsPanel({
               </div>
 
               <div className="oa-form-card">
-                <div className="oa-field">
-                  <label className="oa-label" htmlFor={`${formId}-delivery-session`}>{t("apps.deliverySession")}</label>
-                  <select id={`${formId}-delivery-session`} className="oa-input"
-                    value={canReuseSession && keepCurrentSession ? 'current' : 'new'}
-                    onChange={event => setKeepCurrentSession(event.target.value === 'current')}>
-                    {canReuseSession && <option value="current">{t("apps.keepCurrentSession")}</option>}
-                    <option value="new">{t("apps.newDeliverySession")}</option>
-                  </select>
-                </div>
                 <div style={{ fontSize: 14, fontWeight: 650, color: '#0f172a', marginBottom: 4 }}>{t("apps.aiAnalysisModel")}</div>
                 <p className="oa-hint" style={{ marginBottom: 12 }}>
-                  {t("apps.selectedAiHandlesAppAnalysisAdaptation")}
+                  {t("apps.providerStartsNewConversation")}
                 </p>
-                {modelGroups.length === 0 ? (
-                  <div className="oa-hint">{t("apps.usesTheAiModelSelectedIn")}</div>
-                ) : (
-                  <div className="oa-grid-3">
-                    <div className="oa-field">
-                      <label className="oa-label" htmlFor={`${formId}-provider`}>{t("apps.provider")}</label>
-                      <select id={`${formId}-provider`}
-                        className="oa-select"
-                        value={selectedProvider}
-                        onChange={e => {
-                          setSelectedProvider(e.target.value)
-                          setSelectedModel('')
-                          setSelectedEffort('')
-                        }}
-                      >
-                        <option value="">{t("apps.useCurrentSessionModel")}</option>
-                        {modelGroups.map(g => (
-                          <option key={g.id} value={g.id}>
-                            {g.name || g.id}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="oa-field">
-                      <label className="oa-label" htmlFor={`${formId}-model`}>{t("apps.model")}</label>
-                      <select id={`${formId}-model`} className="oa-select" value={selectedModel} disabled={!selectedModelGroup}
-                        onChange={e => {
-                          setSelectedModel(e.target.value)
-                          setSelectedEffort('')
-                        }}>
-                        <option value="">{selectedModelGroup ? t("apps.selectModel") : t("apps.sessionModel")}</option>
-                        {(selectedModelGroup?.models ?? []).map(m => (
-                          <option key={m.id} value={m.id}>
-                            {m.name || m.id}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="oa-field">
-                      <label className="oa-label" htmlFor={`${formId}-effort`}>{t("apps.reasoningEffort")}</label>
-                      <select id={`${formId}-effort`}
-                        className="oa-select"
-                        value={selectedEffort}
-                        disabled={availableEfforts.length === 0}
-                        onChange={e => setSelectedEffort(e.target.value)}
-                      >
-                        <option value="">{t("apps.modelDefault")}</option>
-                        {availableEfforts.map(ef => (
-                            <option key={ef.id} value={ef.id}>
-                              {ef.name || ef.id}
-                            </option>
-                        ))}
-                      </select>
-                    </div>
+                <div className="oa-grid-3">
+                  <div className="oa-field">
+                    <label className="oa-label" htmlFor={`${formId}-provider`}>{t("apps.provider")}</label>
+                    <select id={`${formId}-provider`}
+                      className="oa-select"
+                      value={selectedProvider}
+                      onChange={e => {
+                        setSelectedProvider(e.target.value)
+                        setSelectedModel('')
+                        setSelectedEffort('')
+                      }}
+                    >
+                      <option value="" disabled={!canReuseSession}>
+                        {t(canReuseSession ? "apps.keepCurrentSession" : "apps.selectProvider")}
+                      </option>
+                      {modelGroups.map(g => (
+                        <option key={g.id} value={g.id}>
+                          {g.name || g.id}
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                )}
+                  <div className="oa-field">
+                    <label className="oa-label" htmlFor={`${formId}-model`}>{t("apps.model")}</label>
+                    <select id={`${formId}-model`} className="oa-select" value={selectedModel} disabled={!selectedModelGroup}
+                      onChange={e => {
+                        setSelectedModel(e.target.value)
+                        setSelectedEffort('')
+                      }}>
+                      <option value="">{t(keepCurrentSession ? "apps.sessionModel" : "apps.selectModel")}</option>
+                      {(selectedModelGroup?.models ?? []).map(m => (
+                        <option key={m.id} value={m.id}>
+                          {m.name || m.id}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="oa-field">
+                    <label className="oa-label" htmlFor={`${formId}-effort`}>{t("apps.reasoningEffort")}</label>
+                    <select id={`${formId}-effort`}
+                      className="oa-select"
+                      value={selectedEffort}
+                      disabled={availableEfforts.length === 0}
+                      onChange={e => setSelectedEffort(e.target.value)}
+                    >
+                      <option value="">{t("apps.modelDefault")}</option>
+                      {availableEfforts.map(ef => (
+                          <option key={ef.id} value={ef.id}>
+                            {ef.name || ef.id}
+                          </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
               </div>
 
               <section className="oa-form-card" aria-labelledby={`${formId}-source-label`}>

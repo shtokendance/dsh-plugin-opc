@@ -27,23 +27,28 @@ test('application task reminders follow the deployed upgrade targets', async t =
         },
         appList: async () => JSON.stringify(jobs),
         appResources: async () => '{"resources":[]}',
-        appModels: async () => '[]',
+        appModels: async () => JSON.stringify([
+          { id: 'workbuddy', name: 'WorkBuddy', models: [{ id: 'auto', name: 'Auto' }] },
+          { id: 'benlai', name: '本来 AI', models: [{
+            id: 'minimax', name: 'MiniMax', reasoning: { efforts: [{ id: 'high', name: 'High' }] },
+          }] },
+        ]),
         appCreate: async (raw, session) => {
           window.submitted = { ...JSON.parse(raw), session }
           return '{"id":"fixture","status":"failed","error":"fixture import stopped"}'
         },
       }
-      createRoot(document.getElementById('app')).render(<AppsPanel api={api} sessionId="aadc3eaa-feeb-4e52-993d-8c172a95d019" contextId="context" />)
+      createRoot(document.getElementById('app')).render(<AppsPanel api={api} sessionId={window.sessionId ?? "aadc3eaa-feeb-4e52-993d-8c172a95d019"} contextId="context" />)
     ` },
     bundle: true, write: false, define: { 'process.env.NODE_ENV': '"production"' },
   })
   const browser = await chromium.launch({ channel: 'chrome', args: ['--disable-breakpad'] })
   t.after(() => browser.close())
 
-  const openPanel = async (catalog, linkedId = 'linked') => {
+  const openPanel = async (catalog, linkedId = 'linked', sessionId = null) => {
     const page = await browser.newPage({ viewport: { width: 920, height: 900 } })
     await page.setContent('<main id="app"></main>')
-    await page.evaluate(({ catalog, linkedId }) => { window.catalog = catalog; window.linkedId = linkedId }, { catalog, linkedId })
+    await page.evaluate(({ catalog, linkedId, sessionId }) => { window.catalog = catalog; window.linkedId = linkedId; window.sessionId = sessionId }, { catalog, linkedId, sessionId })
     await page.addScriptTag({ content: bundle.outputFiles[0].text })
     return page
   }
@@ -123,23 +128,55 @@ test('application task reminders follow the deployed upgrade targets', async t =
     }
   })
 
-  await t.test('the publish form sends the selected conversation independently of the model', async () => {
+  await t.test('the model provider picker alone determines whether to reuse the conversation', async () => {
     const page = await openPanel(liveCatalog, 'no-linked-job')
     try {
       await page.getByRole('button', { name: '新建应用', exact: true }).click()
       await page.getByLabel('应用名称', { exact: false }).fill('Fixture app')
       await page.locator('input[id$="-source-path"]').fill('/workspace/app')
-      const session = page.getByLabel('交付会话')
-      assert.equal(await session.inputValue(), 'current')
+      assert.equal(await page.getByLabel('交付会话', { exact: true }).count(), 0)
+      const provider = page.getByLabel('会话与模型提供商')
+      assert.equal(await provider.locator('option:checked').textContent(), '沿用当前会话')
       await page.getByRole('button', { name: '创建并开始 AI 分析' }).click()
       await page.waitForFunction(() => window.submitted?.keepCurrentSession === true)
       assert.equal(await page.evaluate(() => window.submitted.session), 'aadc3eaa-feeb-4e52-993d-8c172a95d019')
       assert.equal(await page.evaluate(() => window.submitted.modelSelection), undefined)
       await page.getByRole('dialog').filter({ hasText: 'fixture import stopped' })
         .getByRole('button', { name: '关闭', exact: true }).first().click()
-      await session.selectOption('new')
+      await provider.selectOption('benlai')
+      assert.ok(await page.getByRole('button', { name: '创建并开始 AI 分析' }).isDisabled())
+      await page.getByLabel('分析模型', { exact: true }).selectOption('minimax')
+      await page.getByLabel('推理深度').selectOption('high')
       await page.getByRole('button', { name: '创建并开始 AI 分析' }).click()
       await page.waitForFunction(() => window.submitted?.keepCurrentSession === false)
+      assert.deepEqual(await page.evaluate(() => window.submitted.modelSelection), {
+        provider: 'benlai', model: 'minimax', reasoningEffort: 'high',
+      })
+      await page.getByRole('dialog').filter({ hasText: 'fixture import stopped' })
+        .getByRole('button', { name: '关闭', exact: true }).first().click()
+      await provider.selectOption({ label: '沿用当前会话' })
+      await page.getByRole('button', { name: '创建并开始 AI 分析' }).click()
+      await page.waitForFunction(() => window.submitted?.keepCurrentSession === true)
+      assert.equal(await page.evaluate(() => window.submitted.modelSelection), undefined)
+    } finally {
+      await page.close()
+    }
+  })
+
+  await t.test('without a current conversation the form requires an explicit model', async () => {
+    const page = await openPanel(liveCatalog, 'no-linked-job', 'opc-main-panel')
+    try {
+      await page.getByRole('button', { name: '新建应用', exact: true }).click()
+      await page.getByLabel('应用名称', { exact: false }).fill('Fixture app')
+      await page.locator('input[id$="-source-path"]').fill('/workspace/app')
+      const provider = page.getByLabel('会话与模型提供商')
+      assert.equal(await provider.getByRole('option', { name: '沿用当前会话' }).count(), 0)
+      assert.ok(await page.getByRole('button', { name: '创建并开始 AI 分析' }).isDisabled())
+      await provider.selectOption('workbuddy')
+      await page.getByLabel('分析模型', { exact: true }).selectOption('auto')
+      await page.getByRole('button', { name: '创建并开始 AI 分析' }).click()
+      await page.waitForFunction(() => window.submitted?.keepCurrentSession === false)
+      assert.deepEqual(await page.evaluate(() => window.submitted.modelSelection), { provider: 'workbuddy', model: 'auto' })
     } finally {
       await page.close()
     }
