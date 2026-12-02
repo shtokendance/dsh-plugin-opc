@@ -53,20 +53,13 @@ export function SourceSyncConfirmModal({
   onCancel,
   onConfirm,
 }: SourceSyncConfirmModalProps) {
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+  const [expanded, setExpanded] = useState(() => new Map<string, boolean>())
   const conflictSet = useMemo(() => new Set(conflicts), [conflicts])
   const hasConflict = conflicts.length > 0
 
   useEffect(() => {
-    if (!open) return
-    const initial: Record<string, boolean> = {}
-    if (conflicts.length > 0) {
-      for (const path of conflicts) initial[path] = true
-    } else if (changes.length === 1 && changes[0]) {
-      initial[changes[0].path] = true
-    }
-    setExpanded(initial)
-  }, [open, conflicts, changes])
+    if (!open) setExpanded(current => current.size ? new Map() : current)
+  }, [open])
 
   useEffect(() => {
     if (!open || syncing) return
@@ -82,8 +75,8 @@ export function SourceSyncConfirmModal({
   const addedCount = changes.filter(item => addedPaths.has(item.path)).length
   const modifiedCount = changes.length - addedCount
 
-  const toggle = (path: string) => {
-    setExpanded(prev => ({ ...prev, [path]: !prev[path] }))
+  const toggle = (path: string, defaultOpen: boolean) => {
+    setExpanded(current => new Map(current).set(path, !(current.get(path) ?? defaultOpen)))
   }
 
   return (
@@ -247,7 +240,8 @@ export function SourceSyncConfirmModal({
             {changes.map(item => {
               const isAdded = addedPaths.has(item.path)
               const isConflict = conflictSet.has(item.path)
-              const isOpen = Boolean(expanded[item.path])
+              const defaultOpen = hasConflict ? isConflict : changes.length === 1
+              const isOpen = expanded.get(item.path) ?? defaultOpen
               const hasDiff = Boolean(item.diff && item.diff.trim())
               return (
                 <div
@@ -262,11 +256,11 @@ export function SourceSyncConfirmModal({
                   <div
                     role="button"
                     tabIndex={0}
-                    onClick={() => hasDiff && toggle(item.path)}
+                    onClick={() => hasDiff && toggle(item.path, defaultOpen)}
                     onKeyDown={e => {
                       if (hasDiff && (e.key === 'Enter' || e.key === ' ')) {
                         e.preventDefault()
-                        toggle(item.path)
+                        toggle(item.path, defaultOpen)
                       }
                     }}
                     style={{
