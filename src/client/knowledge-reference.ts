@@ -24,7 +24,7 @@ export async function serializeKnowledgeReference(ref: string): Promise<string> 
 
 export const knowledgeReferenceRule: UserTextRule<'opc-knowledge-reference'> = {
   id: 'opc-knowledge-reference',
-  order: 100,
+  order: 5, // Claim the complete OPC reference before generic @file matching.
   match(text, from) {
     const references = /(?:@「((?:\\[\\[\]」]|[^\\\r\n」])*)」)?\[OPC 知识库\]\(opc-kb:[a-f0-9]{32}\/[^\s/()]+(?:\/[^\s/()]+)?\)/gu
     references.lastIndex = from
