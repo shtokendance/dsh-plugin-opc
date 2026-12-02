@@ -4,6 +4,53 @@ import { test } from 'node:test'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 
+test('a rejected submission reloads the current delivery when returning to step three', async t => {
+  const bundle = await build({
+    stdin: { resolveDir: fileURLToPath(new URL('../..', import.meta.url)), loader: 'jsx', contents: `
+      import React from 'react'
+      import { createRoot } from 'react-dom/client'
+      import { AppsPanel } from './src/client/AppsPanel.tsx'
+      const rejected = {
+        id: 'job', slug: 'expense', name: '自动报销系统', status: 'ready',
+        archivedRevision: 'revision-stale', artifactHash: 'old-archive', requestId: 'rejected-attempt',
+        url: 'https://expense.example.test', events: [], error: '应用数据库名称已被占用',
+        deploymentProgress: { phase: 'submission_rejected' },
+      }
+      const ready = { ...rejected, archivedRevision: 'revision-current', artifactHash: 'new-archive',
+        deploymentProgress: undefined, requestId: undefined, error: undefined }
+      const latest = { ...ready, artifactHash: 'latest-archive' }
+      const api = {
+        appJobByAnalysisSession: async () => JSON.stringify(rejected),
+        appCatalog: async () => '{"apps":[]}',
+        appJob: async () => JSON.stringify(window.reopened ? latest : rejected),
+        appList: async () => '[]',
+        appResources: async () => '{"resources":[]}',
+        appModels: async () => '[]',
+        appDeploymentLogs: async () => '{}',
+        appConfigDraft: async () => '{"artifactHash":"latest-archive","versionNote":"保留原配置"}',
+        appReopenDeployment: async id => {
+          window.reopened = id
+          return JSON.stringify(ready)
+        },
+      }
+      createRoot(document.getElementById('app')).render(<AppsPanel api={api} sessionId="chat" contextId="context" />)
+    ` },
+    bundle: true, write: false, define: { 'process.env.NODE_ENV': '"production"' },
+  })
+  const browser = await chromium.launch({ channel: 'chrome', args: ['--disable-breakpad'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setContent('<style>body{margin:0}#app{height:100vh;display:flex;flex-direction:column;padding:16px;box-sizing:border-box}</style><main id="app"></main>')
+  await page.addScriptTag({ content: bundle.outputFiles[0].text })
+  await page.getByRole('button', { name: '回到当前任务' }).click()
+  await page.getByRole('button', { name: '返回第三步', exact: true }).click()
+  assert.equal(await page.evaluate(() => window.reopened), 'job')
+  const note = page.getByRole('textbox', { name: /版本发布说明/ })
+  await note.waitFor()
+  await page.waitForFunction(() => [...document.querySelectorAll('input')].some(input => input.value === '保留原配置'))
+  assert.equal(await note.inputValue(), '保留原配置')
+})
+
 test('the fourth step follows the original attempt through delay, uncertainty, cancellation and retry', async t => {
   const bundle = await build({
     stdin: { resolveDir: fileURLToPath(new URL('../..', import.meta.url)), loader: 'jsx', contents: `

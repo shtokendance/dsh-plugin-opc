@@ -1046,7 +1046,8 @@ export class AppDelivery {
       if (job.failureStage === 'deployment' && job.deploymentProgress && !job.deploymentProgress.retry_safe) {
         throw new Error('请先确认本次部署已结束并完成清理')
       }
-      if (!['ready', 'awaiting_page_verification', 'failed'].includes(job.status) || !job.proposal) throw new Error('当前状态无法返回改造方案核对')
+      if (job.status === 'review' && job.proposal && job.deploymentProgress?.phase !== 'submission_rejected') return this.public(job, root)
+      if (!['ready', 'review', 'awaiting_page_verification', 'failed'].includes(job.status) || !job.proposal) throw new Error('当前状态无法返回改造方案核对')
       let validationError: string | undefined
       if (job.status === 'ready' && job.proposal.delivery_format === 1) {
         try {
@@ -1063,6 +1064,7 @@ export class AppDelivery {
         job.proposal.adminAccountPending = true
       }
       job.confirmationToken = undefined
+      if (job.deploymentProgress?.phase === 'submission_rejected') job.deploymentProgress = undefined
       job.error = validationError
       job.events.push(validationError ? '交付声明未通过校验，可在原分析会话继续修正' : '已返回改造方案核对阶段')
       await this.save(root, job)
@@ -1074,6 +1076,18 @@ export class AppDelivery {
     const scope = this.scope(expected)
     return this.exclusive(id, async () => {
       const { root, job } = await this.open(scope.directory, id)
+      await this.assertCurrentDelivery(scope.directory, job)
+      if (job.status === 'ready' && !job.published && job.revision && job.hashes && job.proposal) {
+        if (!job.deploymentProgress) return this.public(job, root)
+        if (job.deploymentProgress.phase === 'submission_rejected') {
+          job.confirmationToken = undefined
+          job.requestId = undefined
+          job.deploymentProgress = undefined
+          job.error = undefined
+          await this.save(root, job)
+          return this.public(job, root)
+        }
+      }
       if (!['failed', 'cancelled'].includes(job.status) || !job.published || !job.revision || !job.hashes || !job.proposal) {
         throw new Error('当前任务没有可重新部署的失败版本')
       }

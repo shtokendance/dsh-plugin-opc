@@ -470,7 +470,8 @@ function DeploymentLogs({ fetchLogs, live, buildOnly, onCopy, copied }: {
 }
 
 function inferStepForJob(job: AppDeliveryJob): WizardStep {
-  if (job.deploymentProgress && (job.requestId || job.published)) return 4
+  if (job.deploymentProgress && (job.requestId || job.published) &&
+      (job.deploymentProgress.phase !== 'submission_rejected' || job.status === 'ready')) return 4
   switch (job.status) {
     case 'ready':
       return job.deploymentReviewPending ? 2 : 3
@@ -811,16 +812,13 @@ export function AppsPanel({
     }
   }, [api, appSlug, apps, contextId, opcConfig.appDomainRoot, previousJobId, upgradingStep1, viewMode, wizardStep])
 
-  const refreshWizardJob = useCallback(
+  const readWizardJob = useCallback(
     async (jobId: string): Promise<AppDeliveryJob | null> => {
       try {
         const raw = api.appJob ? await api.appJob(jobId, contextId) : await api.appList(contextId)
         const parsed = api.appJob
           ? parseJson<AppDeliveryJob | null>(raw, null)
           : parseJson<AppDeliveryJob[]>(raw, []).find(j => j.id === jobId) ?? null
-        if (parsed) {
-          setWizardJob(parsed)
-        }
         return parsed
       } catch {
         return null
@@ -828,6 +826,11 @@ export function AppsPanel({
     },
     [api, contextId],
   )
+  const refreshWizardJob = useCallback(async (jobId: string) => {
+    const job = await readWizardJob(jobId)
+    if (job) setWizardJob(job)
+    return job
+  }, [readWizardJob])
 
   const syncStep3Drafts = useCallback(
     async (job: AppDeliveryJob) => {
@@ -842,7 +845,18 @@ export function AppsPanel({
         if (request !== step3Request.current) return
         const draft = draftRaw === undefined ? null : JSON.parse(draftRaw) as ConfigDraftSnapshot | null
         if (api.appConfigDraft && (!draft || draft.artifactHash && draft.artifactHash !== job.artifactHash)) {
-          throw new Error('交付包已变化，请返回核对方案后重试。')
+          const fresh = await readWizardJob(job.id)
+          if (request !== step3Request.current) return
+          if (fresh && fresh.status !== 'ready') {
+            setWizardJob(fresh)
+            setWizardStep(inferStepForJob(fresh))
+            return
+          }
+          if (fresh?.artifactHash && fresh.artifactHash !== job.artifactHash) {
+            setWizardJob(fresh)
+            return
+          }
+          throw new Error('未能读取当前交付包的部署配置，请重新加载或返回核对方案。')
         }
         if (job.proposal?.delivery_format === 1 && !draft) throw new Error('当前插件无法读取本次交付数据。')
         const detail = detailsRaw === undefined ? null : JSON.parse(detailsRaw) as DeployedApp | null
@@ -869,7 +883,7 @@ export function AppsPanel({
         if (request === step3Request.current) setStep3Load({ ...target, status: 'failed', error: readErrorMessage(error, '部署内容加载失败') })
       }
     },
-    [api, contextId, opcConfig.defaultPort, replaceConfigDrafts],
+    [api, contextId, opcConfig.defaultPort, readWizardJob, replaceConfigDrafts],
   )
 
   const progressJobId = wizardJob?.id
@@ -923,7 +937,7 @@ export function AppsPanel({
     if (viewMode !== 'wizard' || wizardStep !== 3 || !wizardJob) return
     void syncStep3Drafts(wizardJob)
     return () => { step3Request.current++ }
-  }, [syncStep3Drafts, viewMode, wizardJob?.id, wizardJob?.artifactHash, wizardStep])
+  }, [syncStep3Drafts, viewMode, wizardJob?.id, wizardJob?.artifactHash, wizardJob?.status, wizardStep])
 
   // Open Detail View & load all 5 tabs data
   const openAppDetail = useCallback(
@@ -1455,7 +1469,8 @@ export function AppsPanel({
       )
       const { confirmationToken, artifactHash, requestId } = parseJson<{ confirmationToken: string; artifactHash?: string; requestId?: string }>(confirmRaw, { confirmationToken: '' })
       if (!confirmationToken) throw new Error('未能获取发布确认凭证')
-      setWizardJob({ ...wizardJob, status: 'publishing', requestId, deploymentProgress: { phase: 'submitting' } })
+      setWizardJob({ ...wizardJob, artifactHash: artifactHash ?? wizardJob.artifactHash,
+        status: 'publishing', requestId, deploymentProgress: { phase: 'submitting' } })
       setWizardStep(4)
 
       const publishRaw = await api.appPublish(
@@ -1569,8 +1584,16 @@ export function AppsPanel({
       const raw = await api.appReopenDeployment(wizardJob.id, contextId)
       const reopened = parseJson<AppDeliveryJob | null>(raw, null)
       if (!reopened) throw new Error('无法恢复原交付包')
-      await resumeWizardJob(reopened, 3)
+      await resumeWizardJob(reopened, 3, true)
     } catch (error) {
+      const fresh = await refreshWizardJob(wizardJob.id)
+      if (fresh && fresh.status !== 'ready') {
+        const step = inferStepForJob(fresh)
+        if (step === 2) {
+          setWizardStep(step)
+          return
+        }
+      }
       setWizardError(readErrorMessage(error, '恢复原交付包失败'))
     } finally {
       setWizardBusy(false)
@@ -2802,7 +2825,7 @@ export function AppsPanel({
                         <button type="button" className="oa-btn oa-btn-sm" disabled={wizardBusy} onClick={() => void resumeWizardJob(previous, 4)}>{t("apps.viewPreviousDeployment")}</button>
                       )}
                       {attempt.phase === 'submission_rejected' && (
-                        <button type="button" className="oa-btn oa-btn-sm" disabled={wizardBusy} onClick={() => setWizardStep(3)}>{t("apps.backToStep3")}</button>
+                        <button type="button" className="oa-btn oa-btn-sm" disabled={wizardBusy} onClick={() => void handleRetryDeployment()}>{t("apps.backToStep3")}</button>
                       )}
                       {preferAiRepair && (
                         <button type="button" className="oa-btn oa-btn-sm oa-btn-primary" disabled={wizardBusy} onClick={() => void handleLaunchRepair()}>{t("apps.letAiDiagnoseAndFix")}</button>
