@@ -1165,6 +1165,25 @@ export class AppDelivery {
     let trimmedFeedback: string
     try {
       await this.renewReservation(job, expected)
+      if (options?.mode === 'repair' && job.failureStage === 'deployment' && job.archivedRevision && job.requestId) {
+        const receipt = await this.platform(`/${job.slug}/requests/${job.requestId}`, expected, { query: { live_logs: '1' } })
+        scope.assertCurrent()
+        checkPublishReceipt(job, receipt)
+        if (receipt.status !== 'failed' ||
+            ((receipt.progress || job.deploymentProgress) && receipt.progress?.retry_safe !== true)) {
+          throw new Error('请先确认本次部署已结束并完成清理')
+        }
+        const evidence = [receipt.error_message, receipt.build_log, receipt.runtime_logs].filter(Boolean).join('\n')
+        if (evidence && job.revision && /^[a-f0-9]{32}$/.test(job.revision)) {
+          try {
+            await writeFile(join(root, job.revision, 'failed-deployment.log'), evidence, { mode: 0o600 })
+            job.deploymentLogRevision = job.revision
+          } catch {
+            job.events.push('本地未能更新完整部署日志，已保留失败摘要')
+          }
+        }
+        if (evidence) this.recordFailureState(job, receipt.error_message || job.error || '应用部署失败', evidence.slice(-8000), job.version)
+      }
       trimmedFeedback = feedback.slice(0, 20_000)
     } catch (error) {
       this.busy.delete(id)

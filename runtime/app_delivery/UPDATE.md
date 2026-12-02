@@ -11,6 +11,7 @@ description: 根据当前线上生效版本和新上传源码准备 OPC 应用�
 
 ## 2. 只做本次更新需要的改造
 
+- 按[启动入口校验](references/delivery-files.md#启动入口校验)从 Dockerfile 追到实际出现在最终镜像中的启动文件。提交前由你修正能静态确认的问题。
 - 对照基线检查 Dockerfile、启动与端口。若新源码的 Dockerfile 新增依赖安装步骤、恢复为默认官方源，或本次修复构建拉包超时，按[构建镜像源](references/delivery-files.md#构建镜像源)切为国内镜像源，同时保留已有私有或内网制品库配置。兼容的线上配置用 `value_plan.kind: inherit`。保留已有资源、账号、权限和卷的归属。沿用读取历史数据所需的密钥和盐，并保留 `preserve_on_upgrade: true`。新增或必须更换的必填项仍缺值时，按[向用户询问配置](references/delivery-files.md#向用户询问配置)说明用途和变更影响，在当前会话请用户提供。
 - 新增外部依赖缺少可用配置或默认连向本机时，以及新增持久目录时，按[平台资源选择](references/delivery-files.md#平台资源选择)在本轮方案写入实际绑定。
 - 对照源码、上一版迁移文件和实际数据结构。专属 PostgreSQL 用 `database_schema` 核对表、列、索引，传 `name` 可选择资源，传 `schema,table` 可核对行数。外部连接按交付格式执行只读检查。

@@ -233,9 +233,44 @@ function readAppHealthCheck(raw: string): AppHealthCheck {
   const reported = healthFailureDetail(check.message || check.detail || check.error)
   const status = ok ? 'running' : check.container_running === false || check.status === 'failed' ? 'failed' : 'unhealthy'
   const message = ok ? '健康检查通过，应用正常运行。'
+    : reported ? `健康检查未通过：${reported}`
     : check.container_running === false ? '健康检查未通过：应用容器未运行。'
-    : reported ? `健康检查未通过：${reported}` : '健康检查未通过，请查看服务器日志。'
+    : '健康检查未通过，请查看服务器日志。'
   return { ok, status, message }
+}
+
+type DetailLogs = {
+  runtime: string
+  build: string
+  dockerfile: string
+  failedAttempt: boolean
+  failure?: string
+  requestId?: string
+  runtimeError?: string
+  unavailable?: boolean
+}
+
+function parseDetailLogs(raw: string | null | undefined, app: DeployedApp): DetailLogs {
+  const data = parseJson<{
+    runtime_logs?: string; logs?: string; content?: string; build_log?: string; dockerfile?: string
+    error_message?: string; runtime_error?: string; delivery_status?: string; request_id?: string; logs_unavailable?: boolean
+  }>(raw, {}) ?? {}
+  return {
+    runtime: data.runtime_logs ?? data.logs ?? data.content ?? '',
+    build: data.build_log || app.build_log || '',
+    dockerfile: data.dockerfile ?? app.dockerfile_content ?? '',
+    failure: data.delivery_status === 'failed' ? data.error_message : undefined,
+    failedAttempt: data.delivery_status === 'failed',
+    requestId: data.request_id,
+    runtimeError: data.runtime_error,
+    unavailable: data.logs_unavailable,
+  }
+}
+
+function canRepairDeployment(job: AppDeliveryJob): boolean {
+  const attempt = displayedAttempt(job)
+  return job.status === 'failed' && !job.superseded && !job.assessmentPending &&
+    (attempt ? attempt.retry_safe === true && ['failed', 'restored'].includes(attempt.phase) : !blockedByPreviousBuild(job))
 }
 
 function isResumableJob(job: AppDeliveryJob): boolean {
@@ -661,6 +696,8 @@ export function AppsPanel({
   const [versionsError, setVersionsError] = useState<string | null>(null)
   const [logsError, setLogsError] = useState<string | null>(null)
   const detailLoad = useRef(0)
+  const detailLogLoad = useRef(0)
+  const [logsRefreshing, setLogsRefreshing] = useState(false)
   const formId = useId()
   const [versions, setVersions] = useState<AppVersionItem[]>([])
   const [storageOverview, setStorageOverview] = useState<AppStorageOverview | null>(null)
@@ -674,10 +711,8 @@ export function AppsPanel({
   const [editPort, setEditPort] = useState<string>('8080')
   const [editConfigs, setEditConfigs] = useState<AppConfigItem[]>([])
   const [detailLogsSubTab, setDetailLogsSubTab] = useState<LogSubTab>('runtime')
-  const [detailLogsData, setDetailLogsData] = useState<{ runtime: string; build: string; dockerfile: string }>({
-    runtime: '',
-    build: '',
-    dockerfile: '',
+  const [detailLogsData, setDetailLogsData] = useState<DetailLogs>({
+    runtime: '', build: '', dockerfile: '', failedAttempt: false,
   })
   const [rollbackTarget, setRollbackTarget] = useState<AppVersionItem | null>(null)
   const [rollbackReason, setRollbackReason] = useState('')
@@ -943,6 +978,8 @@ export function AppsPanel({
   const openAppDetail = useCallback(
     async (slug: string, initialTab: DetailTab = 'configs', preserveFeedback = false) => {
       const request = ++detailLoad.current
+      ++detailLogLoad.current
+      setLogsRefreshing(false)
       setDetailHealthCheck(null)
       setViewMode('detail')
       setDetailTab(initialTab)
@@ -971,21 +1008,15 @@ export function AppsPanel({
         if (logRaw?.status === 'rejected') setLogsError(readErrorMessage(logRaw.reason, '日志加载失败'))
         const verParsed = parseJson<{ versions?: AppVersionItem[] }>(verRaw?.status === 'fulfilled' ? verRaw.value : null, { versions: [] })
         const stgParsed = parseJson<AppStorageOverview | null>(stgRaw?.status === 'fulfilled' ? stgRaw.value : null, null)
-        const logParsed = parseJson<{ runtime_logs?: string; logs?: string; content?: string; build_log?: string; dockerfile?: string }>(
-          logRaw?.status === 'fulfilled' ? logRaw.value : null,
-          {},
-        )
+        const logParsed = parseDetailLogs(logRaw?.status === 'fulfilled' ? logRaw.value : null, detail)
         setDetailApp(detail)
         setRuntimeDraft({})
         setEditPort(String(detail.container_port ?? opcConfig.defaultPort))
         setEditConfigs(Array.isArray(detail.app_config) ? detail.app_config.map(c => ({ ...c })) : [])
         setVersions(Array.isArray(verParsed.versions) ? verParsed.versions : [])
         setStorageOverview(stgParsed)
-        setDetailLogsData({
-          runtime: logParsed.runtime_logs ?? logParsed.logs ?? logParsed.content ?? '',
-          build: logParsed.build_log ?? detail.build_log ?? '',
-          dockerfile: logParsed.dockerfile ?? detail.dockerfile_content ?? '',
-        })
+        setDetailLogsData(logParsed)
+        setDetailLogsSubTab((logParsed.failedAttempt || detail.status === 'failed' && !logParsed.runtime) ? 'build' : 'runtime')
       } catch (error) {
         if (request === detailLoad.current) setDetailError(readErrorMessage(error, '加载应用详情失败'))
       } finally {
@@ -1092,24 +1123,30 @@ export function AppsPanel({
     }
   }
 
-  const refreshDetailLogs = useCallback(async () => {
-    if (detailApp?.can_manage !== true) return
-    setLogsError(null)
-    try {
-      const logRaw = await api.appLogs?.(detailApp.slug, contextId)
-      const logParsed = parseJson<{ runtime_logs?: string; logs?: string; content?: string; build_log?: string; dockerfile?: string }>(
-        logRaw,
-        {},
-      )
-      setDetailLogsData({
-        runtime: logParsed.runtime_logs ?? logParsed.logs ?? logParsed.content ?? '',
-        build: logParsed.build_log ?? detailApp.build_log ?? '',
-        dockerfile: logParsed.dockerfile ?? detailApp.dockerfile_content ?? '',
-      })
-    } catch (error) {
-      setLogsError(readErrorMessage(error, '刷新日志失败'))
+  const refreshDetailLogs = useCallback(async (openFailure = false) => {
+    if (!detailApp) return
+    if (openFailure) {
+      setDetailHealthCheck(null)
+      setDetailTab('logs')
+      setDetailLogsSubTab(detailLogsData.failedAttempt || detailApp.status === 'failed' ? 'build' : 'runtime')
     }
-  }, [api, contextId, detailApp])
+    if (!api.appLogs) return
+    const request = ++detailLogLoad.current
+    const detailRequest = detailLoad.current
+    const isCurrent = () => request === detailLogLoad.current && detailRequest === detailLoad.current
+    setLogsError(null)
+    setLogsRefreshing(true)
+    try {
+      const data = parseDetailLogs(await api.appLogs(detailApp.slug, contextId), detailApp)
+      if (!isCurrent()) return
+      setDetailLogsData(data)
+      if (openFailure && (data.failedAttempt || detailApp.status === 'failed' && !data.runtime)) setDetailLogsSubTab('build')
+    } catch (error) {
+      if (isCurrent()) setLogsError(readErrorMessage(error, '刷新日志失败'))
+    } finally {
+      if (isCurrent()) setLogsRefreshing(false)
+    }
+  }, [api, contextId, detailApp, detailLogsData.failedAttempt])
 
   // Start New App or Upgrade Wizard
   const startWizardNew = useCallback(
@@ -1504,38 +1541,31 @@ export function AppsPanel({
     }
   }
 
-  const handleLaunchRepair = async () => {
-    if (!wizardJob) return
+  const handleLaunchRepair = async (job = wizardJob) => {
+    if (!job || !canRepairDeployment(job) || wizardBusy) return
     const navigate = beginAnalysisNavigation()
     setWizardBusy(true)
     setWizardError(null)
+    if (viewMode === 'detail') {
+      setDetailHealthCheck(null)
+      await resumeWizardJob(job, 4, true)
+    }
     try {
-      const feedback = isBuildTimeout(wizardJob.deploymentProgress, wizardJob.error)
-        ? '本次镜像构建超过平台等待上限。请读取本次失败的完整部署日志（@deployment/logs）并核对实际交付包的 Dockerfile、依赖清单和锁定文件。定位耗时步骤，核对仓库访问失败、依赖下载量、缓存未命中或重复下载的证据。若证据指向应用构建流程，请提出最小改动，保留必要依赖、已确认的运行配置和持久化挂载。若证据指向平台服务或网络问题，请说明具体证据和处理方向。'
-        : wizardJob.error ||
-        wizardJob.verification?.detail ||
-        '请根据本次失败阶段和日志定位根因，沿用已确认的部署方案。'
-      if (api.appReopenReview) {
-        await api.appReopenReview(wizardJob.id, contextId).catch(() => {})
-      }
-      const analyzePromise = api.appAnalyzeWithMode
-        ? api.appAnalyzeWithMode(wizardJob.id, feedback, sessionId, 'repair', contextId)
-        : api.appAnalyze(wizardJob.id, feedback, sessionId, contextId)
+      const reason = job.error || job.verification?.detail || '应用部署或验收失败。'
+      const evidence = isBuildTimeout(job.deploymentProgress, job.error)
+        ? '本次镜像构建超过平台等待上限。核对构建耗时步骤、依赖下载、缓存与包源。'
+        : '核对失败日志、实际交付的 Dockerfile、启动入口、依赖和镜像内路径。'
+      const feedback = `${reason}\n先读取本次部署日志（@deployment/logs）和失败制品。${evidence}只修改有证据的问题，保留已确认的数据库、挂载和凭据。提交修正方案后等待用户核对发布。`
+      const raw = api.appAnalyzeWithMode
+        ? await api.appAnalyzeWithMode(job.id, feedback, sessionId, 'repair', contextId)
+        : await api.appAnalyze(job.id, feedback, sessionId, contextId)
+      const updated = parseJson<AppDeliveryJob | null>(raw, null)
+      if (!updated) throw new Error('未收到有效的 AI 修复任务')
+      setWizardJob(updated)
       setWizardStep(2)
-      void analyzePromise
-        .then(raw => {
-          const updated = parseJson<AppDeliveryJob | null>(raw, null)
-          if (updated) {
-            setWizardJob(updated)
-            navigate?.(updated)
-          }
-        })
-        .catch(err => {
-          setWizardError(readErrorMessage(err, '启动修复分析失败'))
-          void refreshWizardJob(wizardJob.id)
-        })
+      navigate?.(updated)
     } catch (error) {
-      setWizardError(readErrorMessage(error, '进入修复流程失败'))
+      setWizardError(readErrorMessage(error, '启动修复分析失败'))
     } finally {
       setWizardBusy(false)
     }
@@ -2796,7 +2826,8 @@ export function AppsPanel({
             const recheck = startupRecheck?.key === progressRequestKey ? startupRecheck : undefined
             const progressRecheck = attemptRecheck?.key === progressRequestKey ? attemptRecheck : undefined
             const buildTimeout = isBuildTimeout(attempt, wizardJob.error)
-            const preferAiRepair = Boolean(attempt?.retry_safe && (buildTimeout || attempt.failure_kind === 'build' || attempt.failure_kind === 'startup'))
+            const repairAvailable = canRepairDeployment(wizardJob)
+            const preferAiRepair = Boolean(repairAvailable && (buildTimeout || attempt?.failure_kind === 'build' || attempt?.failure_kind === 'startup'))
             const showAttemptFailureAlert = Boolean(attempt && (attempt.phase === 'restored' || (failed && wizardJob.error)))
             const showActionGuide = Boolean(attempt?.retry_safe && (attempt.phase === 'failed' || attempt.phase === 'restored'))
             return (
@@ -2827,8 +2858,8 @@ export function AppsPanel({
                       {attempt.phase === 'submission_rejected' && (
                         <button type="button" className="oa-btn oa-btn-sm" disabled={wizardBusy} onClick={() => void handleRetryDeployment()}>{t("apps.backToStep3")}</button>
                       )}
-                      {preferAiRepair && (
-                        <button type="button" className="oa-btn oa-btn-sm oa-btn-primary" disabled={wizardBusy} onClick={() => void handleLaunchRepair()}>{t("apps.letAiDiagnoseAndFix")}</button>
+                      {repairAvailable && (
+                        <button type="button" className={`oa-btn oa-btn-sm${preferAiRepair ? ' oa-btn-primary' : ''}`} disabled={wizardBusy} onClick={() => void handleLaunchRepair()}>{t("apps.letAiDiagnoseAndFix")}</button>
                       )}
                       {attempt.retry_safe && (
                         <button
@@ -3101,6 +3132,11 @@ export function AppsPanel({
     const readOnly = detailApp.can_manage !== true
     const lastHealthCheck = detailHealthCheck?.slug === detailApp.slug ? detailHealthCheck : null
     const unhealthy = detailApp.status === 'failed' || detailApp.status === 'unhealthy'
+    const repairJob = !readOnly && detailLogsData.requestId
+      ? [...jobs, ...(linkedJob ? [linkedJob] : [])].find(job => job.slug === detailApp.slug &&
+        job.requestId === detailLogsData.requestId && canRepairDeployment(job))
+      : undefined
+
     const matchingJob = jobs.find(j => j.slug === detailApp.slug && j.version === detailApp.current_version) ?? jobs.find(j => j.slug === detailApp.slug)
     const activeVersion = versions.find(item => item.is_active) ?? versions.find(item => item.version === detailApp.current_version)
     const requiresAIUpdate = !activeVersion || Boolean(activeVersion.download_urls?.['delivery.json']) ||
@@ -3216,10 +3252,7 @@ export function AppsPanel({
               <button
                 type="button"
                 className="oa-btn oa-btn-sm"
-                onClick={() => {
-                  setDetailHealthCheck(null)
-                  setDetailTab('logs')
-                }}
+                onClick={() => void refreshDetailLogs(true)}
               >
                 {t("apps.viewLogs")}
               </button>
@@ -3232,7 +3265,7 @@ export function AppsPanel({
                 <AppIcon name="warning" size={16} />
                 <div>
                   <strong>{t("apps.appStatusAbnormal")}</strong>
-                  <div style={{ marginTop: 2 }}>{healthFailureDetail(detailApp.error_message) || t("apps.pleaseRecheckStatusOrInspectServer")}</div>
+                  <div style={{ marginTop: 2 }}>{healthFailureDetail(detailLogsData.failure || detailApp.error_message) || t("apps.pleaseRecheckStatusOrInspectServer")}</div>
                 </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -3241,9 +3274,14 @@ export function AppsPanel({
                     {t("apps.recheck_2")}
                   </button>
                 )}
-                <button type="button" className="oa-btn oa-btn-xs" onClick={() => setDetailTab('logs')}>
+                <button type="button" className="oa-btn oa-btn-xs" onClick={() => void refreshDetailLogs(true)}>
                   {t("apps.viewLogs")}
                 </button>
+                {repairJob && (
+                  <button type="button" className="oa-btn oa-btn-xs oa-btn-primary" disabled={wizardBusy} onClick={() => void handleLaunchRepair(repairJob)}>
+                    {t("apps.letAiDiagnoseAndFix")}
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -3491,7 +3529,7 @@ export function AppsPanel({
                         <span style={{ textAlign: 'right' }}>{t("apps.actions")}</span>
                       </div>
                       {storageOverview.mounts.map(m => {
-                        const statusText = m.status === 'mounted' ? t("apps.mounted") : m.status === 'pending' ? t("apps.pending") : m.status === 'mismatch' ? t("apps.mismatch") : m.status === 'missing' ? t("apps.missing") : (m.status || '-')
+                        const statusText = m.status === 'mounted' ? t("apps.mounted") : m.status === 'pending' ? t("apps.pending") : m.status === 'stopped' ? t("apps.mountNotRunning") : m.status === 'mismatch' ? t("apps.mismatch") : m.status === 'missing' ? t("apps.missing") : (m.status || '-')
                         const statusClass = m.status === 'mounted' ? 'oa-pill-ok' : m.status === 'pending' ? 'oa-pill-warn' : m.status === 'mismatch' || m.status === 'missing' ? 'oa-pill-danger' : ''
                         return (
                           <div key={m.name} className="oa-storage-table-row">
@@ -3913,13 +3951,25 @@ export function AppsPanel({
                     <AppIcon name={copiedKey === `detail-log-${detailLogsSubTab}` ? 'check' : 'copy'} size={12} />
                     <span>{copiedKey === `detail-log-${detailLogsSubTab}` ? t("common.copied") : t("apps.copy")}</span>
                   </button>
-                  <button type="button" className="oa-btn oa-btn-xs" onClick={() => void refreshDetailLogs()}>
+                  <button type="button" className="oa-btn oa-btn-xs" disabled={logsRefreshing} onClick={() => void refreshDetailLogs()}>
                     <AppIcon name="refresh" size={12} />
                     <span>{t("apps.refreshLogs")}</span>
                   </button>
                 </div>
               </div>
 
+              {repairJob && !unhealthy && detailLogsData.failedAttempt && (
+                <div className="oa-alert oa-alert-warn">
+                  <span>{detailLogsData.failure || t("apps.failed")}</span>
+                  <button type="button" className="oa-btn oa-btn-xs" disabled={wizardBusy} onClick={() => void handleLaunchRepair(repairJob)}>
+                    {t("apps.letAiDiagnoseAndFix")}
+                  </button>
+                </div>
+              )}
+              {detailLogsSubTab === 'runtime' && (detailLogsData.runtimeError || detailLogsData.unavailable) && (
+                <div className="oa-alert oa-alert-warn">{detailLogsData.runtimeError || t("apps.logsUnavailable")}</div>
+              )}
+              {logsRefreshing && <div role="status" className="oa-hint">{t("apps.checking_2")}</div>}
               <div className="oa-detail-log-meta">
                 <span>{logSummary}</span>
                 <span>{t("apps.linesLoaded", { count: detailLog ? detailLog.split('\n').length : 0 })}</span>

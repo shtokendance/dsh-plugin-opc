@@ -564,6 +564,7 @@ export const apps = {
   "apps.size": "大小",
   "apps.actions": "操作",
   "apps.mounted": "已挂载",
+  "apps.mountNotRunning": "应用未运行",
   "apps.pending": "准备中",
   "apps.mismatch": "不匹配",
   "apps.missing": "未挂载",

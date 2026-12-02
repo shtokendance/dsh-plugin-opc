@@ -566,6 +566,7 @@ export const apps = {
   "apps.size": "Size",
   "apps.actions": "Actions",
   "apps.mounted": "Mounted",
+  "apps.mountNotRunning": "App stopped",
   "apps.pending": "Pending",
   "apps.mismatch": "Mismatch",
   "apps.missing": "Missing",
