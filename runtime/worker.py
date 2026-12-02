@@ -30,6 +30,7 @@ from app_delivery_admin import apply_account, original_account_field, resolve_ac
 from app_delivery_auth import resolve_authentication, validate_auth_evidence, validate_auth_probe_coverage, validate_auth_questions
 from app_delivery_config import loopback_connection, original_fields, original_value
 from app_delivery_data import inspect_source_connection
+from app_delivery_filter import IgnoreMatcher, NOISE_DIR_NAMES, filter_analysis_files
 from app_delivery_migration import (
     enrich_contract_and_discovery_report,
     inspect_local_sqlite_files,
@@ -1093,8 +1094,17 @@ def source_configuration(root: Path, origins=None, *, values_visible=False) -> d
     generated_keys, original_sources = origins if origins is not None else historical_config_origins(root, source)
     files = []
     references = set()
+    ignore_matcher = IgnoreMatcher.from_source(source, d.EXCLUDED)
     for parent, dirs, names in os.walk(source, followlinks=False):
-        dirs[:] = sorted(item for item in dirs if item not in d.EXCLUDED)
+        rel_parent = Path(parent).relative_to(source).as_posix()
+        base = "" if rel_parent == "." else rel_parent
+        dirs[:] = sorted(
+            item for item in dirs
+            if item not in d.EXCLUDED
+            and not item.startswith(".")
+            and item.lower() not in NOISE_DIR_NAMES
+            and (ignore_matcher.has_negations or not ignore_matcher.is_ignored(f"{base}/{item}" if base else item, is_dir=True))
+        )
         for fname in sorted(names):
             if fname in d.EXCLUDED:
                 continue
@@ -1274,8 +1284,11 @@ def main(body):
     if action == "source_configuration":
         return source_configuration(root, values_visible=body.get("values_visible") is True)
     if action == "source_overview":
-        files = d.load(root / "review/inventory.json")["files"]
+        raw_files = d.load(root / "review/inventory.json")["files"]
+        source_dir, _ = resolve_source_dir(root, required=False)
+        files, filtered_out = filter_analysis_files(raw_files, source_dir if source_dir.is_dir() else None, d.EXCLUDED)
         paths = [f["path"] for f in files]
+        all_paths = [f["path"] for f in raw_files]
         roots = sorted({path.split("/", 1)[0] for path in paths})
         entries = [path for path in paths if re.fullmatch(
             r"Dockerfile(?:\..+)?|(?:Containerfile|Makefile|Procfile|Justfile)|(?:compose|docker-compose)\..+|"
@@ -1284,7 +1297,9 @@ def main(body):
             r"pyproject\.toml|requirements.*\.txt|.+\.(?:csproj|fsproj|sln))", Path(path).name, re.IGNORECASE)]
         result = {"file_count": len(paths), "roots": roots[:80], "root_count": len(roots),
                   "entry_candidates": entries[:80], "entry_candidate_count": len(entries),
-                  "ignore_files": [path for path in paths if Path(path).name in {".gitignore", ".dockerignore"}][:80]}
+                  "ignore_files": [path for path in all_paths if Path(path).name in {".gitignore", ".dockerignore"}][:80]}
+        if filtered_out["total_filtered"] > 0:
+            result["filtered_out"] = filtered_out
         baseline_path = body.get("baseline_inventory")
         if baseline_path:
             old_files = d.load(Path(baseline_path))["files"]
@@ -1306,11 +1321,18 @@ def main(body):
                           next_start=start + 200 if start + 199 < len(changes) else None)
         return result
     if action == "inventory":
-        files = d.load(root / "review/inventory.json")["files"]
+        raw_files = d.load(root / "review/inventory.json")["files"]
+        source_dir, _ = resolve_source_dir(root, required=False)
+        if body.get("include_ignored") is True:
+            files = raw_files
+            filtered_out = {"total_filtered": 0, "directories": [], "suggested_build_exclude": []}
+        else:
+            files, filtered_out = filter_analysis_files(raw_files, source_dir if source_dir.is_dir() else None, d.EXCLUDED)
         start = max(0, int(body.get("start", 1)) - 1)
         result: dict = {"files": [{"path": f["path"], "bytes": f["bytes"]} for f in files[start:start+500]], "total": len(files),
                         "next_start": start + 501 if start + 500 < len(files) else None}
-        source_dir, _ = resolve_source_dir(root, required=False)
+        if start == 0 and filtered_out["total_filtered"] > 0:
+            result["filtered_out"] = filtered_out
         if start == 0 and source_dir.is_dir():
             try:
                 cfg = source_configuration(root)

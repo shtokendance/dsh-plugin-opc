@@ -513,6 +513,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
         } } },
         module: { type: 'string' },
         start: { type: 'number' },
+        include_ignored: { type: 'boolean' },
       }, output,
       async execute(args) {
         if (!inspectActions.includes(args.action)) throw new Error('当前部署任务不支持该读取操作')
