@@ -16,6 +16,7 @@ test('opening a conversation follows only its active application delivery', asyn
         replaced: '000000000004', verified: '000000000005', ready: '000000000006',
         ordinary: '000000000007', delayed: '000000000008', waiting: '000000000009',
         cancelled: '000000000010', terminalReceipt: '000000000011',
+        firstRepair: '000000000012', upgradeRepair: '000000000013',
       }[name]
       const jobs = Object.fromEntries(Object.entries({
         analyzing: { status: 'analyzing', analysisChatActive: true },
@@ -27,6 +28,10 @@ test('opening a conversation follows only its active application delivery', asyn
         waiting: { status: 'awaiting_page_verification', version: 2 },
         cancelled: { status: 'cancelled' },
         terminalReceipt: { status: 'building', deploymentProgress: { phase: 'succeeded' } },
+        firstRepair: { status: 'analyzing', analysis_mode: 'repair', analysisChatActive: true, published: true,
+          requestId: 'first-attempt', deploymentProgress: { phase: 'failed', failure_kind: 'startup', retry_safe: true } },
+        upgradeRepair: { status: 'analyzing', analysis_mode: 'repair', analysisChatActive: true, upgrade: true, published: true,
+          requestId: 'upgrade-attempt', deploymentProgress: { phase: 'restored', retry_safe: true } },
         delayed: { status: 'analyzing', analysisChatActive: true },
       }).map(([name, job]) => [name, {
         id: name, name, slug: name === 'upgrading' ? 'existing-app' : name,
@@ -135,6 +140,31 @@ test('opening a conversation follows only its active application delivery', asyn
     await step.waitFor({ timeout: 2500 })
     assert.match(await step.textContent(), /部署与使用/)
     assert.deepEqual((await opened()).at(-1), ['upgrading', 'opc-workbench'])
+  })
+
+  await t.test('returning to an active repair restores AI preparation instead of the previous deployment receipt', async () => {
+    for (const name of ['firstRepair', 'upgradeRepair']) {
+      await select(name, 'workbench')
+      await step.waitFor({ timeout: 2500 })
+      await select('ordinary', 'workbench')
+      await step.waitFor({ state: 'hidden', timeout: 2500 })
+      await select(name, 'workbench')
+      await step.waitFor({ timeout: 2500 })
+      assert.match(await step.textContent(), /与 AI 改造应用/, name)
+      assert.equal(await page.getByRole('button', { name: '本次部署日志', exact: true }).count(), 0)
+    }
+  })
+
+  await t.test('a repaired bundle finished while away opens its pending review', async () => {
+    await select('ordinary', 'workbench')
+    await step.waitFor({ state: 'hidden', timeout: 2500 })
+    await page.evaluate(() => { window.overrides.upgradeRepair = {
+      status: 'ready', published: false, analysisChatActive: false, requestId: 'new-attempt', deploymentReviewPending: true,
+    } })
+    await select('upgradeRepair', 'workbench')
+    await step.waitFor({ timeout: 2500 })
+    assert.match(await step.textContent(), /与 AI 改造应用/)
+    assert.equal(await page.getByRole('button', { name: '本次部署日志', exact: true }).count(), 0)
   })
 
   await t.test('completed, historical, paused and unrelated conversations keep the current page', async () => {

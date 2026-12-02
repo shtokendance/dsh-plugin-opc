@@ -17,6 +17,7 @@ export interface PrepareAnalysisNavigation {
 function isRunningDelivery(job: AppDeliveryJob, session: string) {
   if (job.analysisSessionId !== session || job.superseded) return false
   if (job.status === 'analyzing' || job.status === 'preparing') return true
+  if (job.status === 'review' && job.analysisChatActive || job.status === 'ready' && job.deploymentReviewPending) return true
   return ['publishing', 'building', 'verifying'].includes(job.status) &&
     (!job.deploymentProgress || followsDeploymentAttempt(job.deploymentProgress) && job.deploymentProgress.phase !== 'unknown')
 }
