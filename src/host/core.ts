@@ -37,8 +37,11 @@ export class OpcCore extends EventEmitter {
     const response = await this.auth.http.request(path, { body, token, signal: captured.signal })
     captured.assertCurrent()
     if (response.status >= 400) {
-      const error = response.body.error as { code?: string } | undefined
-      throw new OpcError(error?.code ?? 'PLATFORM_REQUEST_FAILED')
+      const error = response.body.error as { code?: unknown; request_id?: unknown; retries?: unknown } | undefined
+      const code = typeof error?.code === 'string' ? error.code : 'PLATFORM_REQUEST_FAILED'
+      const requestId = typeof error?.request_id === 'string' && /^[\w-]{1,80}$/.test(error.request_id) ? error.request_id : undefined
+      const retries = typeof error?.retries === 'number' && Number.isInteger(error.retries) && error.retries >= 0 && error.retries <= 3 ? error.retries : undefined
+      throw new OpcError(code, undefined, requestId, retries)
     }
     return response.body
   }

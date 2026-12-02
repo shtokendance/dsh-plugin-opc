@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import type { Context } from '@deepseek-ai/cordis'
+import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
+import { OpcError } from '../src/host/context.ts'
+import type { OpcCore } from '../src/host/core.ts'
+import { registerTools } from '../src/host/tools.ts'
+import { KnowledgeToolFailures } from '../src/host/knowledge-tool-failures.ts'
+
+test('a body-read authorization failure ends the knowledge turn and blocks further calls', async () => {
+  const tools = new Map<string, ToolDefinition>()
+  const agent = { session: { id: 'session', snapshotEvents: () => [] } }
+  let turnStart = 1
+  let beforeStep: ((payload: { agent: typeof agent }, next: () => Promise<unknown>) => Promise<unknown>) | undefined
+  const ctx = {
+    agents: { turnBoundaryOf: () => ({ openTurnStartSeq: turnStart }) },
+    on: (_event: string, listener: typeof beforeStep) => { beforeStep = listener },
+    effect: (effect: () => void) => effect(),
+    tools: { register: (tool: ToolDefinition) => tools.set(tool.name, tool) },
+  } as unknown as Context
+  let reads = 0
+  let searches = 0
+  const core = {
+    auth: { contexts: { epoch: 1 } },
+    scopes: { begin() {}, end() {} },
+    async read() {
+      reads++
+      throw new OpcError('UPSTREAM_AUTH_REJECTED', undefined, 'request-42')
+    },
+    async search() { searches++; return { results: [] } },
+  } as unknown as OpcCore
+  registerTools(ctx, core)
+  const exec = { agent, signal: new AbortController().signal } as unknown as ToolRunContext
+  const read = tools.get('opc_knowledge_read')!
+  const search = tools.get('opc_knowledge_search')!
+  assert.ok(beforeStep)
+  const expectAuthFailure = /知识库正文读取失败.*UPSTREAM_AUTH_REJECTED.*request-42/
+  await assert.rejects(read.execute({ knowledge_id: 'doc' }, exec), expectAuthFailure)
+  await assert.rejects(search.execute({ query: 'other keywords' }, exec), expectAuthFailure)
+  await assert.rejects(beforeStep({ agent }, async () => 'next model step'), expectAuthFailure)
+  assert.equal(reads, 1)
+  assert.equal(searches, 0)
+
+  turnStart++
+  assert.equal(await beforeStep({ agent }, async () => 'next model step'), 'next model step')
+  assert.equal(await search.execute({ query: 'new question' }, exec), '{"results":[]}')
+})
+
+test('reports the platform retry count and resets on a new turn', async () => {
+  const failures = new KnowledgeToolFailures()
+  const signal = new AbortController().signal
+  const agent = {}
+  await assert.rejects(failures.run(agent, '1', '知识库搜索', signal, async () => {
+    throw new OpcError('UPSTREAM_TIMEOUT', undefined, 'request-xyz', 3)
+  }), /UPSTREAM_TIMEOUT.*网络重试 3 次.*request-xyz/)
+  assert.throws(() => failures.assertActive(agent, '1'), { code: 'UPSTREAM_TIMEOUT' })
+  assert.doesNotThrow(() => failures.assertActive(agent, '2'))
+  assert.doesNotThrow(() => failures.assertActive({}, '1'))
+})
