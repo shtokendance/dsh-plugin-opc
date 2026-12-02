@@ -21,6 +21,7 @@ export class AnalysisBudget {
   private urgentSent = false
   private draftSaved = false
   private submitted = false
+  private unexpectedToolCalls = 0
   private readonly assessment: boolean
 
   constructor(options: { startedAt?: number; assessment?: boolean } = {}) {
@@ -46,6 +47,7 @@ export class AnalysisBudget {
     this.steps = 0
     this.softSent = false
     this.urgentSent = false
+    this.unexpectedToolCalls = 0
     return ANALYSIS_TIMEOUT_MS
   }
 
@@ -88,4 +90,34 @@ export class AnalysisBudget {
     }
     return undefined
   }
+
+  onUnexpectedToolCall(toolName: string): AnalysisNudge | undefined {
+    if (this.assessment || this.submitted || !toolName || toolName.startsWith('opc_delivery_')) return undefined
+    this.unexpectedToolCalls += 1
+    if (this.unexpectedToolCalls === 1) {
+      return {
+        level: 'soft',
+        summary: '请仅使用交付专用工具，不要运行脚本扫盘',
+        message: `禁止调用 ${toolName} 等通用脚本工具遍历源码或隐藏目录（无关目录和噪音文件已由平台自动过滤并在打包时排除）。请仅使用 opc_delivery_inspect 读取关键源码，并尽快通过 opc_delivery_propose_file 与 opc_delivery_draft 保存方案。`,
+      }
+    }
+    if (this.unexpectedToolCalls === 3) {
+      return {
+        level: 'urgent',
+        summary: '立即停止脚本工具并提交当前提案',
+        message: `你已多次调用非交付工具（${toolName}）。请立刻停止所有脚本执行和重复探查，直接基于当前已掌握的事实调用 opc_delivery_draft 落盘，并调用 opc_delivery_submit_draft（或 opc_delivery_submit）完成提交。`,
+      }
+    }
+    return undefined
+  }
+}
+
+export function scheduleAnalysisInject(shouldRun: () => boolean, inject: () => void): void {
+  queueMicrotask(() => {
+    if (!shouldRun()) return
+    try {
+      inject()
+    } catch {
+    }
+  })
 }

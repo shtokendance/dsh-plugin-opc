@@ -11,6 +11,7 @@ import {
   ANALYSIS_URGENT_NUDGE_MS,
   ANALYSIS_URGENT_NUDGE_STEPS,
   AnalysisBudget,
+  scheduleAnalysisInject,
 } from '../src/host/analysis-budget.ts'
 
 test('AnalysisBudget triggers soft and urgent convergence nudges at step and time thresholds', () => {
@@ -90,4 +91,60 @@ test('SKILL.md and UPDATE.md discourage repeated code-runner scans and require e
     assert.match(doc, /opc_delivery_draft/)
     assert.match(doc, /脚本|代码执行/)
   }
+})
+
+test('AnalysisBudget emits tool-guard nudges on unexpected non-delivery tools like cua_run_code', () => {
+  const budget = new AnalysisBudget({ startedAt: 4_000_000 })
+  assert.equal(budget.onUnexpectedToolCall('opc_delivery_inspect'), undefined)
+  assert.equal(budget.onUnexpectedToolCall('opc_delivery_draft'), undefined)
+
+  const first = budget.onUnexpectedToolCall('cua_run_code')
+  assert.equal(first?.level, 'soft')
+  assert.match(first?.message ?? '', /cua_run_code/)
+  assert.match(first?.message ?? '', /opc_delivery_inspect/)
+
+  assert.equal(budget.onUnexpectedToolCall('cua_run_code'), undefined)
+
+  const third = budget.onUnexpectedToolCall('cua_run_code')
+  assert.equal(third?.level, 'urgent')
+  assert.match(third?.message ?? '', /opc_delivery_draft/)
+
+  assert.equal(budget.onUnexpectedToolCall('cua_run_code'), undefined)
+
+  const assessmentBudget = new AnalysisBudget({ startedAt: 4_000_000, assessment: true })
+  assert.equal(assessmentBudget.onUnexpectedToolCall('cua_run_code'), undefined)
+
+  const submittedBudget = new AnalysisBudget({ startedAt: 4_000_000 })
+  submittedBudget.markSubmitted()
+  assert.equal(submittedBudget.onUnexpectedToolCall('cua_run_code'), undefined)
+})
+
+test('scheduleAnalysisInject defers injection past synchronous session append to avoid reentrancy errors', async () => {
+  let appending = true
+  const injected: string[] = []
+  scheduleAnalysisInject(
+    () => true,
+    () => {
+      if (appending) throw new Error('session append cannot reenter while another append is being published')
+      injected.push('nudge-1')
+    },
+  )
+  assert.deepEqual(injected, [])
+  appending = false
+  await Promise.resolve()
+  assert.deepEqual(injected, ['nudge-1'])
+
+  let active = true
+  scheduleAnalysisInject(
+    () => active,
+    () => { injected.push('should-skip') },
+  )
+  active = false
+  await Promise.resolve()
+  assert.deepEqual(injected, ['nudge-1'])
+})
+
+test('opc_delivery_inspect schema does not expose include_ignored bypass to the model', () => {
+  const src = readFileSync(fileURLToPath(new URL('../src/host/app-agent.ts', import.meta.url)), 'utf8')
+  assert.equal(src.includes('include_ignored'), false)
 })
