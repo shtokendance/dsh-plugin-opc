@@ -27,6 +27,41 @@ const candidateJob: DeliveryJob = {
   url: 'https://app.example.test', session: 'fixture', status: 'verifying', requestId: 'request1', events: [],
 }
 
+test('returning from a rejected submission keeps the local draft and clears the rejected attempt', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'opc-rejected-delivery-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const issuer = 'https://platform.example.test'
+  const { delivery, expected } = deliveryFixture(issuer, [], home)
+  const dir = join(home, 'opc', 'apps', identityHash({ issuer, subject: 'owner' }), candidateJob.id)
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'job.json'), JSON.stringify({
+    ...candidateJob, status: 'ready', archivedRevision: 'archive', revision: 'a'.repeat(32),
+    hashes: { 'app.tar': 'tar' }, proposal: { contract: {} },
+    confirmationToken: 'previous-confirmation', error: '应用数据库名称已被占用',
+    deploymentProgress: { phase: 'submission_rejected' },
+    configDraft: { artifactHash: 'old-draft', rows: [{ key: 'DB_NAME', value_source: 'manual' }], versionNote: 'fixture' },
+  }))
+  const reopened = await delivery.reopenDeployment(candidateJob.id, expected)
+  assert.equal(reopened.status, 'ready')
+  assert.equal(reopened.deploymentProgress, undefined)
+  assert.equal(reopened.requestId, undefined)
+  assert.equal(reopened.error, undefined)
+  const draft = await delivery.configDraft(candidateJob.id, expected)
+  assert.equal(draft?.artifactHash, reopened.artifactHash)
+  assert.equal(draft?.versionNote, 'fixture')
+  assert.equal(draft?.rows[0].key, 'DB_NAME')
+  assert.equal((await delivery.reopenReview(candidateJob.id, expected)).status, 'review')
+  assert.equal((await delivery.reopenReview(candidateJob.id, expected)).status, 'review')
+  await writeFile(join(dir, 'job.json'), JSON.stringify({
+    ...candidateJob, status: 'review', proposal: { contract: {} },
+    error: '上次发布未提交', deploymentProgress: { phase: 'submission_rejected' },
+  }))
+  const reviewing = await delivery.reopenReview(candidateJob.id, expected)
+  assert.equal(reviewing.status, 'review')
+  assert.equal(reviewing.deploymentProgress, undefined)
+  assert.equal(reviewing.error, undefined)
+})
+
 test('deployment logs use the current request for both first deployment and upgrade', async () => {
   const paths: string[] = []
   const server = createServer((req, res) => {
