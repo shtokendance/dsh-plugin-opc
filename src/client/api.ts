@@ -169,6 +169,7 @@ export interface DeployedApp {
   resource_recovery?: boolean
   recoverable_databases?: string[]
   can_manage?: boolean
+  can_delete?: boolean
   id?: string
   name: string
   slug: string
@@ -202,6 +203,7 @@ export interface AppDeploymentStartupCheck {
 }
 
 export interface AppDeliveryJob {
+  retryAppId?: string
   deploymentProgress?: DeploymentAttemptProgress
   deploymentCheck?: 'domain'
   archivedRevision?: string

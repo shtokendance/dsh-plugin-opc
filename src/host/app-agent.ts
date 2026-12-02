@@ -663,7 +663,14 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
                 throw new Error(`现有配置 ${config.key} 已有值，升级请继承线上配置，不能自动重新生成`)
               }
             }
-          } else candidate.base_version = 0
+          } else {
+            candidate.base_version = 0
+            if (job.retryAppId) {
+              const app = await delivery.platform(`/${job.slug}`, appCtxId)
+              if (!app.can_manage || app.id !== job.retryAppId || app.current_version !== 0) throw new Error('应用已变化，请刷新后重新部署')
+              existingMounts = app.storage_mounts ?? []
+            }
+          }
           await delivery.submit(job, root, candidate, abort, { dockerfileOnly: true, resourceReview: { contextId: appCtxId, existingMounts } })
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)

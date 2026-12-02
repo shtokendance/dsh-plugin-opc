@@ -513,6 +513,7 @@ export const apps = {
   "apps.archivedDockerfile": "Archived Dockerfile",
   "apps.back": "Back",
   "apps.readOnly": "Read-only",
+  "apps.redeploy": "Redeploy",
   "apps.deployNewVersion": "Deploy New Version",
   "apps.deleteApp": "Delete App",
   "apps.healthCheckFailed": "Health Check Failed",

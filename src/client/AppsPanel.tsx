@@ -2156,6 +2156,7 @@ export function AppsPanel({
       { id: 4, label: '部署与使用' },
     ]
     const upgrading = Boolean(upgradeTarget || wizardJob?.upgrade || wizardJob?.published)
+    const retryingFirst = Boolean(wizardJob?.retryAppId || (upgradeTarget?.current_version === 0 && upgradeTarget.status === 'failed'))
     const effectiveStep1Port = upgradeTarget?.container_port ?? wizardJob?.port ?? opcConfig.defaultPort
 
     const slugValid = SLUG_RE.test(toAppSlug(appSlug, { allowTrailingDash: false }))
@@ -2181,10 +2182,10 @@ export function AppsPanel({
               <span className="oa-wizard-icon"><AppIcon name={upgrading ? 'refresh' : 'plus'} size={16} /></span>
               <div className="oa-wizard-title">
                 <div className="oa-wizard-title-line">
-                  <h2>{upgrading ? '升级应用并部署新版本' : '新建并部署应用'}</h2>
+                  <h2>{retryingFirst ? t("apps.redeploy") : upgrading ? '升级应用并部署新版本' : '新建并部署应用'}</h2>
                   {(wizardJob?.slug || appSlug) && <span className="oa-code" title={wizardJob?.slug || appSlug}>{wizardJob?.slug || appSlug}</span>}
                 </div>
-                <p>{upgrading ? '选择新版源码，由 AI 检查改造方案，再核对并部署。' : '选择应用，AI 完成技术准备，你只需处理必要问题并确认部署。'}</p>
+                <p>{retryingFirst ? '选择源码并核对部署内容。' : upgrading ? '选择新版源码，由 AI 检查改造方案，再核对并部署。' : '选择应用，AI 完成技术准备，你只需处理必要问题并确认部署。'}</p>
               </div>
             </div>
             <button
@@ -3208,10 +3209,10 @@ export function AppsPanel({
             {!readOnly && detailApp.status !== 'draft' && (
               <button type="button" className="oa-btn oa-btn-sm oa-btn-primary" onClick={() => startWizardNew(detailApp, findAppJob(jobs, detailApp))}>
                 <AppIcon name="plus" size={13} />
-                <span>{t("apps.deployNewVersion")}</span>
+                <span>{t(detailApp.current_version === 0 && detailApp.status === 'failed' ? "apps.redeploy" : "apps.deployNewVersion")}</span>
               </button>
             )}
-            {!readOnly && api.appDeleteWithOptions && (
+            {!readOnly && detailApp.can_delete !== false && api.appDeleteWithOptions && (
               <button type="button" className="oa-btn oa-btn-sm oa-btn-danger" onClick={() => setDeleteModalOpen(true)}>
                 <AppIcon name="trash" size={13} />
                 <span>{t("apps.deleteApp")}</span>

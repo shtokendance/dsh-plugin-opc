@@ -39,6 +39,7 @@ export interface SourceSyncRecord {
 export interface DeliveryJob {
   id: string; name: string; slug: string; url: string; session: string
   reservationId?: string
+  retryAppId?: string
   sourcePath?: string
   sourceSync?: SourceSyncRecord
   sourceSyncConflicts?: string[]
@@ -938,11 +939,17 @@ export class AppDelivery {
     const isUpgrade = Boolean(input.upgrade || previous?.upgrade || previous?.published)
     const id = randomUUID()
     let reservationId: string | undefined
+    let retryAppId: string | undefined
     let reusedSource: string | undefined
     if (isUpgrade) {
       const existing = await this.platform('/' + input.slug, expected)
       if (!existing.can_manage) throw new Error('只有应用创建人或管理员可以升级此应用')
-      if (!(existing.current_version > 0)) reservationId = previous?.reservationId
+      if (existing.current_version === 0 && existing.status === 'failed') {
+        if (typeof existing.id !== 'string' || !existing.id) throw new Error('无法核对待重试的应用标识')
+        retryAppId = existing.id
+      } else if (!(existing.current_version > 0)) {
+        reservationId = previous?.reservationId
+      }
       targetUrl = existing.app_url
       targetName = existing.name?.trim() || targetName
       if (input.container_port === undefined && Number.isInteger(existing.container_port) && existing.container_port >= 1 && existing.container_port <= 65535) {
@@ -951,7 +958,7 @@ export class AppDelivery {
       if (!targetDesc && typeof existing.description === 'string') {
         targetDesc = existing.description
       }
-      defaultVersionNote = '应用升级'
+      defaultVersionNote = retryAppId ? '重新部署' : '应用升级'
       if (input.reuseSourceVersion !== undefined) {
         const releaseVersion = input.reuseSourceVersion
         if (!Number.isSafeInteger(releaseVersion) || releaseVersion < 1 || !previousRecord || !previous ||
@@ -979,6 +986,7 @@ export class AppDelivery {
     const job: DeliveryJob = {
       id,
       reservationId,
+      retryAppId,
       name: targetName,
       slug: input.slug,
       url: targetUrl,
@@ -986,7 +994,7 @@ export class AppDelivery {
       portAuto,
       description: targetDesc,
       upgrade: isUpgrade,
-      deliveryMode: isUpgrade ? 'update' : 'initial',
+      deliveryMode: isUpgrade && !retryAppId ? 'update' : 'initial',
       versionNote: defaultVersionNote,
       createdAt: Date.now(),
       modelSelection: input.modelSelection && typeof input.modelSelection.provider === 'string' && typeof input.modelSelection.model === 'string'
@@ -1863,6 +1871,7 @@ export class AppDelivery {
     form.append('slug', job.slug)
     form.append('revision', revision)
     if (job.reservationId) form.append('reservation_id', job.reservationId)
+    if (job.retryAppId) form.append('retry_app_id', job.retryAppId)
     for (const [name, field] of [['app.tar', 'app_tar'], ['skill.zip', 'skill_zip'], ['delivery.json', 'delivery_plan']]) {
       const bytes = await readFile(join(root, revision, 'bundle', name))
       if (hash(bytes) !== job.hashes?.[name]) throw new Error('待归档制品摘要发生变化')
@@ -2131,6 +2140,7 @@ export class AppDelivery {
         slug: job.slug,
         name: job.name,
         ...(job.reservationId ? { reservation_id: job.reservationId } : {}),
+        ...(job.retryAppId ? { retry_app_id: job.retryAppId } : {}),
         description: contract.description || job.description || '',
         container_port: String(contract.runtime.port),
         language: contract.runtime.language,
