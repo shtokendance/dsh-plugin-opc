@@ -11,7 +11,16 @@ function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 }
 function checked(response: PlatformResponse): Record<string, unknown> {
-  if (response.status >= 400) throw new OpcError(String(record(response.body.error).code ?? 'MCP_REQUEST_FAILED'))
+  if (response.status >= 400) {
+    const error = record(response.body.error)
+    const code = String(error.code ?? 'MCP_REQUEST_FAILED')
+    const found = error.request_id ?? response.body.request_id ?? response.headers?.get('x-request-id')
+    const requestId = typeof found === 'string' && /^[\w-]{1,80}$/u.test(found) ? found : undefined
+    const message = code === '1003'
+      ? `找不到 MCP 服务或调用记录（1003）。请核对服务及所属空间。${requestId ? ` 请求编号 ${requestId}` : ''}`
+      : undefined
+    throw new OpcError(code, message, requestId)
+  }
   return response.body
 }
 function invocation(body: Record<string, unknown>): Record<string, unknown> {

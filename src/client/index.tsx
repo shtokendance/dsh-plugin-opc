@@ -1,5 +1,6 @@
 import { registerMentions } from './mentions.ts'
 import { knowledgeReferenceRule } from './knowledge-reference.ts'
+import { mcpReferenceRule } from './mcp-reference.ts'
 import { getModuleLabel, OpcIcon } from './branding.tsx'
 import React, { useEffect } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
@@ -145,6 +146,7 @@ function registerPanels(ctx: Context): void {
   ctx.inject(['inputTriggers'], child => registerMentions(child, api))
   ctx.inject(['uiConversation'], child => {
     child.uiConversation.userText.register(knowledgeReferenceRule)
+    child.uiConversation.userText.register(mcpReferenceRule)
   })
   let openPluginDetail: (() => void) | undefined
   ctx.inject(['pluginNavigation'], child => {
