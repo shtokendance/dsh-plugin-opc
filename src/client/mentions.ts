@@ -1,5 +1,6 @@
 import { OpcIcon } from './branding.tsx'
 import { getActiveClientLocale, translate } from './i18n.tsx'
+import { knowledgeDraftReference, knowledgeReferenceTarget, serializeKnowledgeReference } from './knowledge-reference.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { InputTriggerServiceContract, InputTriggerSource } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import type { AuthState, OpcApi, Resource } from './api.ts'
@@ -19,13 +20,13 @@ export function registerMentions(ctx: Context, api: OpcApi) {
       const multiSpace = state.context.spaces.length > 1
       const spaceNames = new Map((state.context.spacesDetail ?? []).map(space => [space.id, space.name]))
       return rows.filter(row => row.knowledge_base_id && state.context!.spaces.includes(row.tenant_id)).map(row => {
-        const isShared = Boolean(row.source_tenant_id && row.source_tenant_id !== row.tenant_id)
-        const ownerSpace = isShared
-          ? (row.source_tenant_name || spaceNames.get(row.source_tenant_id!) || row.source_tenant_id!)
-          : (row.tenant_name || spaceNames.get(row.tenant_id) || row.tenant_id)
-        const displayLabel = multiSpace || isShared ? `${row.name}（${ownerSpace}）` : row.name
+        const ownerId = row.source_tenant_id || row.tenant_id
+        const isShared = ownerId !== row.tenant_id
+        const ownerName = isShared ? row.source_tenant_name : row.tenant_name
+        const ownerSpace = ownerName && ownerName !== ownerId ? ownerName : spaceNames.get(ownerId)
+        const displayLabel = ownerSpace && ownerSpace !== ownerId && (multiSpace || isShared) ? `${row.name}（${ownerSpace}）` : row.name
         return {
-          name: `opc ${row.name} ${ownerSpace}`,
+          name: ['opc', row.name, ownerSpace].filter(Boolean).join(' '),
           label: displayLabel,
           section: translate(getActiveClientLocale(), 'common.module.knowledge'),
           icon: OpcIcon,
@@ -35,9 +36,10 @@ export function registerMentions(ctx: Context, api: OpcApi) {
     },
     onPick({ candidate }) {
       if (!candidate.value) return
-      return { insert: { source: source.name, label: candidate.label ?? candidate.name, ref: candidate.value, clipboardText: candidate.value } }
+      const label = candidate.label ?? candidate.name
+      return { insert: { source: source.name, label, ref: knowledgeDraftReference(candidate.value, label), clipboardText: candidate.value } }
     },
-    codec: { clipboardText: ref => ref, serialize: async ref => '[OPC 知识库](' + ref + ')' },
+    codec: { clipboardText: knowledgeReferenceTarget, serialize: serializeKnowledgeReference },
   }
   const triggers = ctx.get('inputTriggers') as InputTriggerServiceContract
   ctx.effect(() => triggers.registerSource(source))
