@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { knowledgeDraftReference, knowledgeReferenceRule, knowledgeReferenceTarget, serializeKnowledgeReference } from '../src/client/knowledge-reference.ts'
 import { ContextStore, contextId } from '../src/host/context.ts'
 import { KnowledgeScopes } from '../src/host/knowledge-scope.ts'
 import { PlatformHttp, TokenRefresh } from '../src/host/http.ts'
@@ -66,4 +67,26 @@ test('submitted knowledge references override a pin for one turn and reject stal
   assert.throws(() => scopes.begin('s', '3', ref('a') + ref('b')), { code: 'MULTIPLE_KNOWLEDGE_BASES' })
   store.switchTenant('B')
   assert.throws(() => scopes.begin('s', '4', ref('selected')), { code: 'CONTEXT_CHANGED' })
+})
+
+test('sent knowledge references display a name and keep the selected space and library', async () => {
+  const store = new ContextStore(); store.replace(context)
+  const scopes = new KnowledgeScopes(store)
+  const target = `opc-kb:${contextId(context)}/B/selected`
+  const label = '售后 [FAQ]」\\'
+  const draft = knowledgeDraftReference(target, label)
+  const sent = await serializeKnowledgeReference(draft)
+  const text = '问题 ' + sent + ' 怎么处理'
+  const node = knowledgeReferenceRule.match(text, 0, { read: () => undefined })
+
+  assert.equal(knowledgeReferenceTarget(draft), target)
+  assert.deepEqual(node, { id: 'text', start: 3, end: 3 + sent.length, data: { text: sent, display: '@' + label } })
+  scopes.begin('s', '1', text)
+  assert.deepEqual(scopes.searchParams('s', '1'), { tenant_id: 'B', knowledge_base_id: 'selected' })
+})
+
+test('legacy links display a generic label without a lookup', async () => {
+  const target = `opc-kb:${contextId(context)}/selected`
+  const sent = await serializeKnowledgeReference(target)
+  assert.equal(knowledgeReferenceRule.match(sent, 0, { read: () => undefined })?.data.display, '@OPC 知识库')
 })

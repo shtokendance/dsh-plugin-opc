@@ -1,4 +1,5 @@
 import { registerMentions } from './mentions.ts'
+import { knowledgeReferenceRule } from './knowledge-reference.ts'
 import { getModuleLabel, OpcIcon } from './branding.tsx'
 import React, { useEffect } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
@@ -142,6 +143,9 @@ function registerPanels(ctx: Context): void {
     checkPluginUpdate: () => unwrap(wire.checkPluginUpdate!()),
   }
   ctx.inject(['inputTriggers'], child => registerMentions(child, api))
+  ctx.inject(['uiConversation'], child => {
+    child.uiConversation.userText.register(knowledgeReferenceRule)
+  })
   let openPluginDetail: (() => void) | undefined
   ctx.inject(['pluginNavigation'], child => {
     openPluginDetail = () => child.pluginNavigation.openBundle('dsh-plugin-opc')
