@@ -46,6 +46,7 @@ export function proposalParameters(port: number, portLocked: boolean, updating: 
         },
       } },
       build_context: { ...strings, required: true },
+      build_exclude: { ...strings, description: '填本次应排除的文件或目录的实际相对路径。目录排除其全部后代。根据 .gitignore 和实际用途列出缓存、备份及其他本地文件，不填通配符。' },
       build_inputs: { ...objects, description: '只声明 Dockerfile 实际使用的非秘密构建 ARG。引用本次用户确认的配置键，提供根 Dockerfile 行号；私有依赖凭据没有构建秘密通道时填写阻塞。',
         items: { ...object, properties: { arg: text, key: text, evidence: { ...strings, required: true } } } },
       data_plan: { ...object, required: true, properties: {

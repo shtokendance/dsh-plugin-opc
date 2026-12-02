@@ -106,11 +106,16 @@ def normalize_relative_path(name):
     return normalized
 
 
-def relative(root, name):
+def relative_path(name):
     require(isinstance(name, str) and name and "\0" not in name, "invalid relative path")
     normalized = normalize_relative_path(name)
     p = PurePosixPath(normalized)
     require(not p.is_absolute() and ".." not in p.parts and not re.match(r"^[A-Za-z]:", normalized), "unsafe relative path")
+    return p
+
+
+def relative(root, name):
+    p = relative_path(name)
     result = root / p
     require(result.resolve().is_relative_to(root.resolve()), "path escapes source directory")
     cursor = root
@@ -193,26 +198,43 @@ def text_of(path):
         return None
 
 
-def inspect_source(source):
+def inspect_source(source, *, live=False):
     source = Path(source).resolve()
     files, findings = [], []
     count, total = 0, 0
     for parent, dirs, names in os.walk(source, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if d not in EXCLUDED)
+        dirs[:] = sorted(d for d in dirs if d not in EXCLUDED and (not live or not (Path(parent) / d).is_symlink()))
         for name in dirs:
             require(not (Path(parent) / name).is_symlink(), "source contains symlink")
         for name in sorted(names):
             if name in EXCLUDED or name.endswith(("-wal", "-shm")) or any(name.lower().endswith(sfx) for sfx in TRANSIENT_FILE_SUFFIXES):
                 continue
             path = Path(parent) / name
+            if live and (path.is_symlink() or not path.is_file()):
+                continue
             require(not path.is_symlink() and path.is_file(), "source contains symlink or special file")
-            size = path.stat().st_size
+            try:
+                size = path.stat().st_size
+            except OSError:
+                if live:
+                    continue
+                raise
             count, total = count + 1, total + size
-            require(count <= 200000 and size <= 1024 * 1024 * 1024 and total <= 4 * 1024 * 1024 * 1024, "source directory exceeds snapshot limits")
+            require(count <= 200000, "source directory exceeds inventory limit")
             rel = path.relative_to(source).as_posix()
-            raw = path.read_bytes()
+            if live and size > 5_000_000:
+                files.append({"path": rel, "bytes": size})
+                continue
+            require(live or (size <= 1024 * 1024 * 1024 and total <= 4 * 1024 * 1024 * 1024), "source directory exceeds snapshot limits")
+            try:
+                raw = path.read_bytes()
+            except OSError:
+                if not live:
+                    raise
+                files.append({"path": rel, "bytes": size})
+                continue
             files.append({"path": rel, "bytes": len(raw), "sha256": sha(raw)})
-            if len(raw) <= 5_000_000:
+            if not live and len(raw) <= 5_000_000:
                 text = text_of(path)
                 if text is not None:
                     for line in secret_lines(text, rel):
@@ -229,8 +251,7 @@ def scan_directory(work_dir, source_dir, slug, url):
     source = Path(source_dir).resolve()
     require(source.is_dir() and not source.is_symlink(), "source directory does not exist")
     require(not work.is_relative_to(source), "work directory must be outside the source directory")
-    validate_sidecars(source, EXCLUDED)
-    files, findings = inspect_source(source)
+    files, findings = inspect_source(source, live=True)
     work.mkdir(parents=True, mode=0o700)
     inventory = {
         "skill_version": VERSION,
@@ -253,15 +274,42 @@ def scan_directory(work_dir, source_dir, slug, url):
     }
 
 
-def snapshot_directory(source_dir, target_work, review_dir):
+def snapshot_directory(source_dir, target_work, review_dir, *, inputs=None, directories=()):
     source = Path(source_dir).resolve()
     target = Path(target_work).resolve()
     require(source.is_dir() and not source.is_symlink(), "source directory does not exist")
     require(not target.is_relative_to(source), "work directory must be outside the source directory")
-    validate_sidecars(source, EXCLUDED)
+    if inputs is None:
+        validate_sidecars(source, EXCLUDED)
     target.mkdir(parents=True, exist_ok=True, mode=0o700)
     dest_source = target / "source"
     dest_source.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if inputs is not None:
+        for name in directories:
+            relative(dest_source, name).mkdir(parents=True, exist_ok=True, mode=0o700)
+        total = 0
+        for name in inputs:
+            item = relative(source, name)
+            require(item.is_file(), "交付文件已变化，请重新核对：" + name)
+            size = item.stat().st_size
+            total += size
+            require(len(inputs) <= 200000 and size <= 1024 * 1024 * 1024 and total <= 4 * 1024 * 1024 * 1024,
+                    "所选交付文件超过快照大小限制：" + name)
+            dest = relative(dest_source, name)
+            dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if is_sqlite(item):
+                journal = item.with_name(item.name + "-journal")
+                wal = item.with_name(item.name + "-wal")
+                require(not journal.is_symlink() and not wal.is_symlink(), "所选 SQLite 数据库的日志文件不能是符号链接：" + name)
+                require(not journal.is_file() or not journal.stat().st_size, "所选 SQLite 数据库有事务日志，请关闭原应用后再准备：" + name)
+                snapshot_database(item, dest)
+                dest.with_name(dest.name + "-shm").unlink(missing_ok=True)
+                dest.with_name(dest.name + "-wal").unlink(missing_ok=True)
+            else:
+                shutil.copy2(item, dest)
+            dest.chmod(0o700 if (item.stat().st_mode & 0o111) else 0o600)
+        shutil.copy2(Path(review_dir) / "inventory.json", target / "inventory.json")
+        return
     count, total = 0, 0
     for parent, dirs, names in os.walk(source, followlinks=False):
         dirs[:] = sorted(d for d in dirs if d not in EXCLUDED)
@@ -400,24 +448,56 @@ def view(args):
         print(f"{i}: " + ("[REDACTED: inspect locally without transmitting credentials]" if i in hidden else line))
 
 
-def context_files(work, contract):
-    source = work / "source"
+def source_context_files(source, contract, *, pending=(), directories=None):
+    excludes = contract.get("build_exclude", [])
+    require(isinstance(excludes, list), "build_exclude 必须是相对路径数组")
+    excluded_paths = set()
+    for entry in excludes:
+        path = relative_path(entry)
+        require(path.parts, "build_exclude 不能排除整个项目")
+        excluded_paths.add(path)
+
+    def excluded(path, directory=False):
+        parents = path.parts if directory else path.parts[:-1]
+        return (path in excluded_paths or any(parent in excluded_paths for parent in path.parents)
+                or any(part in EXCLUDED for part in path.parts) or any(part.startswith(".") for part in parents)
+                or (not directory and path.name.endswith(("-wal", "-shm"))))
+
+    pending_paths = {PurePosixPath(name) for name in pending}
     files = {}
     for entry in contract["build_context"]:
+        path = relative_path(entry)
+        if excluded(path):
+            continue
         p = relative(source, entry)
-        require(p.exists(), "missing build input: " + entry)
-        items = [p] if p.is_file() else list(p.rglob("*"))
-        for item in items:
-            require(not item.is_symlink(), "build input contains symlink")
-            if not item.is_file():
+        if p.is_file():
+            files[path.as_posix()] = p
+        elif p.is_dir():
+            if excluded(path, directory=True):
                 continue
-            name = item.relative_to(source).as_posix()
-            # Phase one preserves supplied application config/data, including .env and
-            # credentials. Redaction still applies to AI views, never to archive bytes.
-            require(not any(part in EXCLUDED for part in item.relative_to(source).parts), "forbidden build input: " + name)
-            files[name] = item
-    require("Dockerfile" in files, "build_context must include the actual Dockerfile")
+            if directories is not None:
+                directories.add(path.as_posix())
+            for parent, dirs, names in os.walk(p, followlinks=False):
+                base = PurePosixPath(Path(parent).relative_to(source).as_posix())
+                dirs[:] = [name for name in dirs if not excluded(base / name, directory=True)]
+                for name in dirs:
+                    require(not (Path(parent) / name).is_symlink(), "交付范围包含符号链接，请从 build_context 排除：" + (base / name).as_posix())
+                for name in names:
+                    item_path = base / name
+                    if excluded(item_path):
+                        continue
+                    item = Path(parent) / name
+                    require(not item.is_symlink() and item.is_file(), "交付范围包含符号链接或特殊文件，请排除：" + item_path.as_posix())
+                    files[item_path.as_posix()] = item
+        else:
+            require(path in pending_paths or any(path in proposed.parents for proposed in pending_paths), "missing build input: " + entry)
+    if not pending_paths:
+        require("Dockerfile" in files, "build_context must include the actual Dockerfile")
     return files
+
+
+def context_files(work, contract):
+    return source_context_files(work / "source", contract)
 
 
 EMBEDDED_CREDENTIAL_FIELDS = {
