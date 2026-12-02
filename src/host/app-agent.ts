@@ -319,7 +319,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
 
   delivery.analyze = async (job, root, feedback, signal, onSessionReady, fromChat, assessment) => {
     const parent = ctx.agents.get(job.session as never)
-    const currentAgent = fromChat && job.analysisSessionId ? ctx.agents.get(job.analysisSessionId as never) : undefined
+    const currentAgent = job.analysisSessionId ? ctx.agents.get(job.analysisSessionId as never) : undefined
     const chatSelection = currentAgent?.model.current() ?? currentAgent?.session.requestHeader()?.config
     const selection = chatSelection ?? deliveryAgentOptions(job) ??
       (!job.analysisSessionId || job.keepCurrentSession ? parent?.model.current() ?? parent?.session.requestHeader()?.config : undefined)
@@ -396,7 +396,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
         draftFileChanges = Object.values(draftsRaw).map((c: any) => ({ id: c?.id, path: c?.path, reason: c?.reason }))
       }
     } catch { /* no staged draft files yet */ }
-    const agentOptions = selection && !chatSelection
+    const agentOptions = selection && !job.analysisSessionId
       ? { provider: selection.provider, model: selection.model, reasoningEffort: selection.reasoningEffort }
       : undefined
     const live = getSession(job.id, appCtxId)
@@ -743,9 +743,10 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
       abort.throwIfAborted()
       setDeadline(ANALYSIS_TIMEOUT_MS)
       const session = analysis.agent.session
-      const selectedModel = selection ?? analysis.agent.model?.current() ?? session.requestHeader?.()?.config
-      if (selectedModel && (!job.modelSelection || chatSelection)) {
-        job.modelSelection = { provider: selectedModel.provider, model: selectedModel.model, reasoningEffort: selectedModel.reasoningEffort }
+      const selectedModel = analysis.agent.model?.current() ?? session.requestHeader?.()?.config ?? selection
+      if (selectedModel) {
+        const { provider, model, reasoningEffort } = selectedModel
+        job.modelSelection = { provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
       }
       const titles = ctx.get('sessionTitle')
       if (!job.keepCurrentSession && titles && titles.get(session)?.source.kind !== 'user') {

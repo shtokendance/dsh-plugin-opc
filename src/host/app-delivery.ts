@@ -8,7 +8,7 @@ import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { isDeliveryConversationId } from '../delivery-conversation.ts'
+import { DELIVERY_DRAFT_RETENTION_MS, DELIVERY_SESSION_IDLE_MS, isDeliveryConversationId } from '../delivery-conversation.ts'
 import { followsDeploymentAttempt, isBuildTimeout, type DeploymentAttemptProgress } from '../deployment-attempt.ts'
 import type { OpcCore } from './core.ts'
 import { identityHash } from './context.ts'
@@ -39,6 +39,8 @@ export interface SourceSyncRecord {
 export interface DeliveryJob {
   id: string; name: string; slug: string; url: string; session: string
   reservationId?: string
+  activityAt?: number
+  sessionPaused?: boolean
   retryAppId?: string
   sourcePath?: string
   sourceSync?: SourceSyncRecord
@@ -109,6 +111,7 @@ function appendAnalysisFeedback(job: DeliveryJob, text: string) {
 type CredentialStore = {
   read(id: string): Promise<Record<string, string>>
   write(id: string, values: Record<string, string>): Promise<void>
+  delete?(id: string): Promise<void>
 }
 function matchesReceipt(log: unknown, hashes?: Record<string, string>) {
   return !!hashes?.['app.tar'] && !!hashes['skill.zip'] && typeof log === 'string' &&
@@ -338,7 +341,8 @@ export class AppDelivery {
     const directory = join(this.home, 'opc', 'apps', identityHash(captured.context))
     return { ...captured, directory }
   }
-  private async save(root: string, job: DeliveryJob) {
+  private async save(root: string, job: DeliveryJob, trackActivity = true) {
+    if (trackActivity) job.activityAt = Date.now()
     await mkdir(root, { recursive: true, mode: 0o700 })
     const temp = join(root, `job-${randomUUID()}.tmp`)
     try {
@@ -372,6 +376,7 @@ export class AppDelivery {
       const root = join(parent, id)
       try {
         const job: DeliveryJob = JSON.parse(await readFile(join(root, 'job.json'), 'utf8'))
+        job.activityAt ??= await stat(join(root, 'job.json')).then(info => info.mtimeMs, () => job.createdAt)
         return { root, job }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
@@ -407,7 +412,7 @@ export class AppDelivery {
       job.status = 'failed'
       job.error = '上次任务中断，可从当前步骤继续'
     } else return
-    await this.save(root, job)
+    await this.save(root, job, false)
   }
   private async archivePublishedVersion(scopeDir: string, job: DeliveryJob, bundleDir: string) {
     const { slug, version, requestId, id: jobId } = job
@@ -497,6 +502,38 @@ export class AppDelivery {
     })))).flat()
     return [...new Set(entries.filter(id => /^[a-f0-9-]{36}$/.test(id)))]
   }
+  private isIdleLocalDraft(job: DeliveryJob) {
+    return !this.busy.has(job.id) && this.isLocalDraft(job)
+  }
+  private isLocalDraft(job: DeliveryJob) {
+    return !this.analyses.has(job.id) && !job.published && !job.requestId &&
+      ['draft', 'review', 'ready', 'failed', 'cancelled'].includes(job.status)
+  }
+  private async discardExpiredDraft(directory: string, id: string, expected: string) {
+    if (this.busy.has(id)) return false
+    return this.exclusive(id, async () => {
+      const entry = await this.open(directory, id).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error
+        return undefined
+      })
+      if (!entry) return true
+      const { root, job } = entry
+      if (Date.now() - (job.activityAt ?? Date.now()) < DELIVERY_DRAFT_RETENTION_MS ||
+          !this.isLocalDraft(job) || job.deploymentProgress || job.sourceSync) return false
+      const keys = ['orig-', 'draft-', 'generated-config-', 'confirm-'].map(prefix => prefix + id)
+      for (const revision of await readdir(root)) {
+        if (/^[a-f0-9]{32}$/.test(revision)) keys.push(`skill-credentials-${id}-${revision}`)
+      }
+      await rm(root, { recursive: true, force: true })
+      await Promise.allSettled(keys.map(key => this.credentials.delete?.(key) ?? this.credentials.write(key, {})))
+      if (job.reservationId) {
+        await this.platform('/check-slug', expected, {
+          body: { slug: job.slug, reservation_id: job.reservationId, release: true }, signal: AbortSignal.timeout(2500),
+        }).catch(() => undefined)
+      }
+      return true
+    })
+  }
   async list(expected: string) {
     const scope = this.scope(expected)
     const jobs = await Promise.all((await this.localJobIds(scope.directory)).map(async id => {
@@ -559,6 +596,8 @@ export class AppDelivery {
           } catch { /* An inconclusive response leaves the current task available for status checks. */ }
         }
       }
+      if (this.isIdleLocalDraft(job) && Date.now() - (job.activityAt ?? Date.now()) >= DELIVERY_DRAFT_RETENTION_MS &&
+          await this.discardExpiredDraft(scope.directory, id, expected).catch(() => false)) return undefined
       const view = this.public(job, root)
       if (job.status === 'verified') view.userDisabled = await this.isSkillDisabled(scope.directory, job.slug)
       const sortAt = typeof job.createdAt === 'number'
@@ -665,9 +704,10 @@ export class AppDelivery {
     return job.analysisSessionId === session || Boolean(job.analysisSessions?.includes(session))
   }
   private occupiesSession(job: DeliveryJob) {
-    return !job.superseded && (this.busy.has(job.id) ||
-      !['verified', 'failed', 'cancelled'].includes(job.status) ||
-      Boolean(job.deploymentProgress && !job.deploymentProgress.retry_safe))
+    if (job.superseded || job.sessionPaused) return false
+    if (this.isIdleLocalDraft(job) && Date.now() - (job.activityAt ?? Date.now()) >= DELIVERY_SESSION_IDLE_MS) return false
+    return this.busy.has(job.id) || !['verified', 'failed', 'cancelled'].includes(job.status) ||
+      Boolean(job.deploymentProgress && !job.deploymentProgress.retry_safe)
   }
   private canRetireInitialAttempt(job: DeliveryJob) {
     return !job.upgrade && ['draft', 'review', 'ready', 'failed', 'cancelled'].includes(job.status) &&
@@ -887,6 +927,7 @@ export class AppDelivery {
     return this.exclusive(`session:${session}`, async () => {
       const ids = await this.localJobIds(scope.directory)
       let replacement: { root: string; job: DeliveryJob } | undefined
+      let pauseExisting = false
       for (const id of ids) {
         const entry = await this.open(scope.directory, id).catch((error: NodeJS.ErrnoException) => {
           if (error.code !== 'ENOENT') throw error
@@ -897,7 +938,13 @@ export class AppDelivery {
           replacement = entry
           continue
         }
-        throw new Error('此会话已有未完成的交付任务，请继续该任务或为本次另开会话')
+        const canPause = this.isIdleLocalDraft(entry.job)
+        if (id === input.pauseSessionJobId && canPause && !replacement) {
+          replacement = entry
+          pauseExisting = true
+          continue
+        }
+        throw new Error(`此会话已有未完成的交付任务 [SESSION_CONFLICT:${id}:${canPause ? 'idle' : 'active'}]`)
       }
       scope.assertCurrent()
       this.validateSessionReuse?.(session)
@@ -905,15 +952,20 @@ export class AppDelivery {
       const previousId = replacement.job.id
       return this.exclusive(previousId, async () => {
         const previous = await this.open(scope.directory, previousId)
-        if (previous.job.published || previous.job.superseded || !['draft', 'review', 'ready'].includes(previous.job.status)) {
+        if (pauseExisting ? !this.isLocalDraft(previous.job) : previous.job.published || previous.job.superseded || !['draft', 'review', 'ready'].includes(previous.job.status)) {
           throw new Error('原交付任务状态已变化，请刷新后重新导入')
         }
         const created = await this.createDeliveryJob(input, session, expected)
         if (created.status === 'draft') {
-          previous.job.superseded = true
-          previous.job.confirmationToken = undefined
-          previous.job.events.push('源码已重新导入，本次草稿已被替换')
-          await this.save(previous.root, previous.job)
+          if (pauseExisting) {
+            previous.job.sessionPaused = true
+            await this.save(previous.root, previous.job, false)
+          } else {
+            previous.job.superseded = true
+            previous.job.confirmationToken = undefined
+            previous.job.events.push('源码已重新导入，本次草稿已被替换')
+            await this.save(previous.root, previous.job)
+          }
         }
         return created
       })
@@ -1168,7 +1220,15 @@ export class AppDelivery {
     const waitingForReply = resume && job.status === 'review' && analysisQuestions(job.proposal).length > 0
     const editing = options?.fromChat && ['review', 'ready'].includes(job.status)
     if (resume && ((!waitingForReply && !editing && !['failed', 'cancelled'].includes(job.status)) || feedback.trim())) throw new Error('只能继续已暂停的应用准备')
+    const shouldOpenNewSession = job.sessionPaused || (!options?.fromChat && this.isIdleLocalDraft(job) &&
+      Date.now() - (job.activityAt ?? Date.now()) >= DELIVERY_SESSION_IDLE_MS)
     this.busy.add(id)
+    if (shouldOpenNewSession) {
+      job.sessionPaused = undefined
+      job.keepCurrentSession = false
+      job.analysisSessionId = undefined
+      job.analysisSessions = []
+    }
     if (session && !job.analysisSessionId && !job.analysisSessions?.includes(session)) job.session = session
     let trimmedFeedback: string
     try {

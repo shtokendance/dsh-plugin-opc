@@ -17,6 +17,7 @@ test('application task reminders follow the deployed upgrade targets', async t =
         { id: 'draft', slug: 'first-app', name: '首次部署草稿', status: 'draft' },
         { id: 'old-initial', slug: 'linked-app', name: '第一次发布', status: 'failed', failureStage: 'analysis', error: '分析已中止' },
         { id: 'published', slug: 'linked-app', name: '成功发布', status: 'verified', published: true, version: 1 },
+        { id: 'old-published', slug: 'linked-app', name: '过期的成功提示', status: 'verified', published: true, activityAt: Date.now() - 3_700_000 },
       ].map(job => ({ ...job, url: 'https://' + job.slug + '.example.test', events: [] }))
       const api = {
         appJobByAnalysisSession: async () => JSON.stringify(jobs.find(job => job.id === window.linkedId)),
@@ -35,6 +36,8 @@ test('application task reminders follow the deployed upgrade targets', async t =
         ]),
         appCreate: async (raw, session) => {
           window.submitted = { ...JSON.parse(raw), session }
+          if (window.conflict && window.submitted.keepCurrentSession && !window.submitted.pauseSessionJobId) throw new Error(
+            '此会话已有未完成的交付任务 [SESSION_CONFLICT:44444444-4444-4444-8444-444444444444:idle]')
           return '{"id":"fixture","status":"failed","error":"fixture import stopped"}'
         },
       }
@@ -159,6 +162,34 @@ test('application task reminders follow the deployed upgrade targets', async t =
       await page.getByRole('button', { name: '创建并开始 AI 分析' }).click()
       await page.waitForFunction(() => window.submitted?.keepCurrentSession === true)
       assert.equal(await page.evaluate(() => window.submitted.modelSelection), undefined)
+    } finally {
+      await page.close()
+    }
+  })
+
+  await t.test('an old success banner is hidden without hiding the application', async () => {
+    const page = await openPanel(liveCatalog, 'old-published')
+    try {
+      await page.getByRole('heading', { name: 'linked-app', exact: true }).waitFor()
+      assert.equal(await page.getByText('过期的成功提示', { exact: true }).count(), 0)
+    } finally {
+      await page.close()
+    }
+  })
+
+  await t.test('a session conflict lets the user open a fresh conversation with the same source', async () => {
+    const page = await openPanel(liveCatalog, 'no-linked-job', 'session-aadc3eaa-feeb-4e52-993d-8c172a95d019')
+    try {
+      await page.evaluate(() => { window.conflict = true })
+      await page.getByRole('button', { name: '新建应用', exact: true }).click()
+      await page.getByLabel('应用名称', { exact: false }).fill('Fixture app')
+      await page.locator('input[id$="-source-path"]').fill('/workspace/app')
+      await page.getByRole('button', { name: '创建并开始 AI 分析' }).click()
+      const dialog = page.getByRole('dialog', { name: '当前会话已有交付任务' })
+      await dialog.getByRole('button', { name: '暂停原任务，在本会话部署' }).waitFor()
+      await dialog.getByRole('button', { name: '在新会话部署' }).click()
+      await page.waitForFunction(() => window.submitted?.keepCurrentSession === false)
+      assert.equal(await page.evaluate(() => window.submitted.source), '/workspace/app')
     } finally {
       await page.close()
     }

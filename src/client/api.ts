@@ -203,6 +203,7 @@ export interface AppDeploymentStartupCheck {
 }
 
 export interface AppDeliveryJob {
+  activityAt?: number
   retryAppId?: string
   deploymentProgress?: DeploymentAttemptProgress
   deploymentCheck?: 'domain'

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { isDeliveryConversationId } from '../delivery-conversation.ts'
+import { DELIVERY_SESSION_IDLE_MS, isDeliveryConversationId } from '../delivery-conversation.ts'
 import { followsDeploymentAttempt, isBuildTimeout, type DeploymentAttemptProgress } from '../deployment-attempt.ts'
 import type {
   AppConfigItem,
@@ -1243,8 +1243,9 @@ export function AppsPanel({
   }, [apps, linkedJob?.id, upgradeTarget, viewMode, wizardJob])
 
   // Step 1 Submit: Create Job & Trigger Analysis
-  const handleStep1Submit = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const [sessionConflict, setSessionConflict] = useState<{ id: string; idle: boolean } | null>(null)
+  const handleStep1Submit = async (e?: React.FormEvent, choice?: { newSession?: boolean; pauseJobId?: string }) => {
+    e?.preventDefault()
     if (wizardBusy) return
     sourceSelection.current++
     setWizardError(null)
@@ -1288,7 +1289,8 @@ export function AppsPanel({
         reservationId: !upgradingStep1 && !previousJobId && reservationRequest.current?.slug === cleanSlug
           ? reservationRequest.current.id
           : undefined,
-        keepCurrentSession,
+        keepCurrentSession: keepCurrentSession && !choice?.newSession,
+        pauseSessionJobId: choice?.pauseJobId,
         modelSelection:
           selectedProvider && selectedModel
             ? {
@@ -1335,7 +1337,10 @@ export function AppsPanel({
           void refreshWizardJob(created.id)
         })
     } catch (error) {
-      setWizardError(readErrorMessage(error, '创建任务并导入源码失败'))
+      const message = readErrorMessage(error, '创建任务并导入源码失败')
+      const conflict = /\[SESSION_CONFLICT:([a-f0-9-]{36}):(idle|active)\]/.exec(message)
+      if (conflict) setSessionConflict({ id: conflict[1], idle: conflict[2] === 'idle' })
+      else setWizardError(message)
     } finally {
       setWizardBusy(false)
     }
@@ -1884,19 +1889,26 @@ export function AppsPanel({
     }
   }
 
+  const [bannerNow, setBannerNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => setBannerNow(Date.now()), 30_000)
+    return () => clearInterval(timer)
+  }, [])
+  const showRecentTask = (job: AppDeliveryJob, now: number) => !job.activityAt || now - job.activityAt < DELIVERY_SESSION_IDLE_MS ||
+    job.analysisChatActive || job.deploymentProgress?.phase === 'recovery_required' || followsDeploymentAttempt(job.deploymentProgress) || ['building', 'publishing', 'unknown', 'verifying'].includes(job.status)
   const linkedListJob = linkedJob && (wizardJob?.id === linkedJob.id
     ? wizardJob
     : jobs.find(job => job.id === linkedJob.id) ?? linkedJob)
-  const linkedHistory = jobs.filter(job => job.id !== linkedListJob?.id && job.analysisSessionId === sessionId && isHistoricalJob(job, knownApps))
-  if (linkedListJob && isHistoricalJob(linkedListJob, knownApps)) linkedHistory.unshift(linkedListJob)
+  const linkedHistory = jobs.filter(job => job.id !== linkedListJob?.id && job.analysisSessionId === sessionId && isHistoricalJob(job, knownApps) && showRecentTask(job, bannerNow))
+  if (linkedListJob && isHistoricalJob(linkedListJob, knownApps) && showRecentTask(linkedListJob, bannerNow)) linkedHistory.unshift(linkedListJob)
 
   const resumableJob = useMemo(() => {
-    const candidate = jobs.find(job => job.id !== linkedJob?.id && showTaskBanner(job, knownApps))
+    const candidate = jobs.find(job => job.id !== linkedJob?.id && showTaskBanner(job, knownApps) && showRecentTask(job, bannerNow))
     if (!candidate) return null
     const token = `${candidate.id}:${candidate.status}`
     if (dismissedDraftToken === token) return null
     return candidate
-  }, [knownApps, dismissedDraftToken, jobs, linkedJob?.id])
+  }, [knownApps, dismissedDraftToken, jobs, linkedJob?.id, bannerNow])
 
   const dismissDraftBanner = (job: AppDeliveryJob) => {
     const token = `${job.id}:${job.status}`
@@ -1955,7 +1967,7 @@ export function AppsPanel({
         onClose={() => setBannerNotice(null)}
       />
 
-      {linkedListJob && showTaskBanner(linkedListJob, knownApps) && (
+      {linkedListJob && showTaskBanner(linkedListJob, knownApps) && showRecentTask(linkedListJob, bannerNow) && (
         <div className="oa-draft-banner">
           <div><strong>{linkedListJob.name}</strong></div>
           <button type="button" className="oa-btn oa-btn-sm oa-btn-primary" onClick={() => void openLinkedJob(linkedListJob)}>
@@ -2213,6 +2225,30 @@ export function AppsPanel({
         </header>
 
         <div className="oa-overlay-body">
+          <NoticeModal
+            open={Boolean(sessionConflict)}
+            variant="info"
+            title="当前会话已有交付任务"
+            message={sessionConflict ? `当前会话关联「${jobs.find(job => job.id === sessionConflict.id)?.name ?? linkedJob?.name ?? '原交付任务'}」。请选择如何继续。` : ''}
+            onClose={() => setSessionConflict(null)}
+            actions={sessionConflict && <>
+              <button type="button" className="oa-btn oa-btn-sm" onClick={async () => {
+                const id = sessionConflict.id
+                setSessionConflict(null)
+                const existing = await readWizardJob(id)
+                if (existing) await openLinkedJob(existing)
+                else setWizardError('原交付任务已变化，请重试')
+              }}>继续原任务</button>
+              {sessionConflict.idle && <button type="button" className="oa-btn oa-btn-sm" onClick={() => {
+                setSessionConflict(null)
+                void handleStep1Submit(undefined, { pauseJobId: sessionConflict.id })
+              }}>暂停原任务，在本会话部署</button>}
+              <button type="button" className="oa-btn oa-btn-sm oa-btn-primary" onClick={() => {
+                setSessionConflict(null)
+                void handleStep1Submit(undefined, { newSession: true })
+              }}>在新会话部署</button>
+            </>}
+          />
           <NoticeModal
             open={Boolean(wizardError)}
             variant="error"
