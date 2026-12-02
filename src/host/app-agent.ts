@@ -10,6 +10,7 @@ import type {} from '@deepseek-ai/dsh-system-prompt'
 import { ReasoningEffortId, type ContextFormed, type LlmFailure } from '@deepseek-ai/dsh-llm'
 import { analysisQuestions, AppDelivery, type AppDocument, type DeliveryJob, fingerprint, worker } from './app-delivery.ts'
 import { deliveryDataStrategies, proposalParameters } from './app-proposal-schema.ts'
+import { ANALYSIS_TIMEOUT_MS, AnalysisBudget } from './analysis-budget.ts'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -17,7 +18,6 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
-const ANALYSIS_TIMEOUT_MS = 15 * 60_000
 const REPLY_TIMEOUT_MS = 30 * 60_000
 const MAX_REPEATED_VALIDATION_ERRORS = 3
 const MAX_VALIDATION_FAILURES = 12
@@ -355,6 +355,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
 
     const timeout = new AbortController()
     const abort = AbortSignal.any([signal, timeout.signal])
+    const budget = new AnalysisBudget({ assessment: Boolean(assessment) })
     let deadline: ReturnType<typeof setTimeout> | undefined
     const setDeadline = (ms: number) => {
       clearTimeout(deadline)
@@ -363,6 +364,10 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
         : assessment ? 'AI 部署验收达到 15 分钟上限，可以重新验收。'
           : 'AI 分析达到 15 分钟上限。已保留当前草稿和回答，可以继续准备。')), ms)
       deadline.unref()
+    }
+    const extendAnalysisDeadline = () => {
+      const nextMs = budget.extendOnProgress()
+      if (nextMs !== undefined) setDeadline(nextMs)
     }
     let wakeReply: (() => void) | undefined
     let replyCount = 0
@@ -595,6 +600,8 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
         job.events.push(formatToolStep('propose_file', args.path))
         delivery.core.emit('change')
         const res = await worker({ action: 'propose_file', root, ...args, skill_delivery: true }, abort)
+        budget.markDraftSaved()
+        extendAnalysisDeadline()
         return JSON.stringify(res)
       } }))
     register(defineTool({ name: 'opc_delivery_draft',
@@ -613,9 +620,13 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
         const action = { status: 'proposal_draft_status', save: 'stage_proposal', clear: 'clear_proposal_section' }[args.action]
         if (!action) throw new Error('未知的草稿操作')
         const result = await worker({ ...args, action, root, draft_revision: job.revisionCount ?? 0 }, abort)
-        if (args.action === 'save' && args.last) {
-          job.events.push(`已暂存提案内容：${args.section}`)
-          delivery.core.emit('change')
+        if (args.action === 'save') {
+          budget.markDraftSaved()
+          extendAnalysisDeadline()
+          if (args.last) {
+            job.events.push(`已暂存提案内容：${args.section}`)
+            delivery.core.emit('change')
+          }
         }
         return JSON.stringify(result)
       },
@@ -749,6 +760,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
             }
           }
           await delivery.submit(job, root, candidate, abort, { dockerfileOnly: true, resourceReview: { contextId: appCtxId, existingMounts } })
+          budget.markSubmitted()
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           const detail = await worker({ action: 'redact_feedback', root, text: message.slice(0, 2000) }, abort)
@@ -805,7 +817,20 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
     const turnOutcome: { failure?: LlmFailure; truncated?: boolean; stopped?: boolean } = {}
     const getTurnOutcome = () => ({ ...turnOutcome })
     const stopObserving = ctx.on('session/event', (session, event) => {
-      if (session !== analysis.agent.session || event.type !== 'turn/end') return
+      if (session !== analysis.agent.session) return
+      if (event.type === 'step/end' && job.status === 'analyzing' && !assessment) {
+        const nudge = budget.onStep()
+        if (nudge) {
+          analysis.agent.inject({
+            id: randomUUID() as never,
+            role: 'user',
+            source: { kind: 'opc-app-delivery', form: 'notice', summary: nudge.summary },
+            content: [{ type: 'text', text: nudge.message }],
+          })
+        }
+        return
+      }
+      if (event.type !== 'turn/end') return
       const reason = event.data.reason
       turnOutcome.failure = reason.kind === 'error' ? reason.error : undefined
       turnOutcome.truncated = reason.kind === 'max-tokens'
@@ -958,7 +983,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
             if (abort.aborted && replyCount === repliesBeforeTurn) return
             abort.throwIfAborted()
             if (job.status === 'review' && !analysisQuestions(job.proposal).length) return
-            setDeadline(ANALYSIS_TIMEOUT_MS)
+            setDeadline(budget.resetWindow())
           } else {
             abort.throwIfAborted()
             if (!fromChat || attempt > 0) send(prompt)
