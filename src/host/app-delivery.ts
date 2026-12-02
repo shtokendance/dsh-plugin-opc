@@ -265,7 +265,7 @@ export async function worker(input: AppDocument, signal?: AbortSignal): Promise<
         windowsHide: true,
       })
       let stdout = '', stderr = '', exceeded = false
-      const outputLimit = ['assemble_proposal', 'validate', 'bundle'].includes(input.action) ? 64_000_000 : 8_000_000
+      const outputLimit = ['assemble_proposal', 'assemble_current_proposal', 'validate', 'bundle'].includes(input.action) ? 64_000_000 : 8_000_000
       child.stdout.setEncoding('utf8')
       child.stderr.setEncoding('utf8')
       child.stdout.on('data', data => { stdout += data; if (stdout.length > outputLimit) { exceeded = true; child.kill() } })
@@ -432,7 +432,8 @@ export class AppDelivery {
       }
     }
     if (Object.keys(hashes).length > 0) {
-      await writeFile(join(verDir, 'summary.json'), JSON.stringify({ version, hashes, jobId, requestId }, null, 2), { mode: 0o600 }).catch(() => {})
+      const proposalHash = job.proposal ? fingerprint(job.proposal) : undefined
+      await writeFile(join(verDir, 'summary.json'), JSON.stringify({ version, hashes, jobId, requestId, proposalHash }, null, 2), { mode: 0o600 }).catch(() => {})
     }
   }
   private async applyPublishReceipt(scopeDir: string, root: string, job: DeliveryJob, receipt: AppDocument) {
@@ -501,6 +502,23 @@ export class AppDelivery {
       throw error
     })))).flat()
     return [...new Set(entries.filter(id => /^[a-f0-9-]{36}$/.test(id)))]
+  }
+  async localAnalysisBaseline(slug: string, active: AppDocument, expected: string) {
+    const scope = this.scope(expected)
+    if (!/^[a-z][a-z0-9-]{2,39}$/.test(slug) || !Number.isSafeInteger(active.version) || active.version < 1 ||
+        !active.app_tar_sha256 || !active.skill_zip_sha256) return undefined
+    const archive = join(scope.directory, 'versions', slug, `v${active.version}`, 'summary.json')
+    const meta: AppDocument | undefined = await readFile(archive, 'utf8').then(text => JSON.parse(text)).catch(() => undefined)
+    if (typeof meta?.jobId !== 'string') return undefined
+    const record = await this.open(scope.directory, meta.jobId).catch(() => undefined)
+    scope.assertCurrent()
+    const job = record?.job
+    if (!record || !job?.published || job.slug !== slug || job.version !== active.version || !job.revision ||
+        !/^[a-f0-9]{32}$/.test(job.revision) || job.hashes?.['app.tar'] !== active.app_tar_sha256 ||
+        job.hashes?.['skill.zip'] !== active.skill_zip_sha256) return undefined
+    const inventory = join(record.root, job.revision, 'approved', 'inventory.json')
+    return { inventory: existsSync(inventory) ? inventory : undefined,
+      proposal: job.proposal && meta.proposalHash === fingerprint(job.proposal) ? job.proposal : undefined }
   }
   private isIdleLocalDraft(job: DeliveryJob) {
     return !this.busy.has(job.id) && this.isLocalDraft(job)

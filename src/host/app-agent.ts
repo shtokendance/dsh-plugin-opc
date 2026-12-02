@@ -46,6 +46,7 @@ function normalizeDisplayPath(raw?: string): string {
 function formatToolStep(action: string, rawPath?: string, language?: string): string {
   const path = normalizeDisplayPath(rawPath)
   if (action === 'inventory') return `🔍 正在扫描源码目录结构${path ? ` (${path})` : ''}`
+  if (action === 'source_overview') return '🔍 正在核对源码入口和版本差异'
   if (action === 'scan_routes_and_pages') return '🧭 正在全量扫描应用后端 API 路由与前端页面视图'
   if (action === 'read') return path ? `📖 正在深入分析源码文件: ${path}` : '📖 正在读取源码文件'
   if (action === 'read_current_proposal') return '📋 正在读取当前已提交方案'
@@ -91,6 +92,7 @@ function compactPreviousPlan(proposal?: AppDocument): AppDocument | undefined {
 
 interface AnalysisRound {
   tools: Map<string, ToolDefinition>
+  assessment: boolean
   reply(text: string, signal: AbortSignal): Promise<string>
   ready: Promise<boolean>
 }
@@ -245,11 +247,12 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
   function setupSession(child: Context, job: DeliveryJob, live: AnalysisSession) {
     const updating = job.deliveryMode ? job.deliveryMode === 'update' : Boolean(job.upgrade)
     const deliveryPrompt = loadBundledSkillText(updating ? 'UPDATE.md' : 'SKILL.md') + '\n' +
-      loadBundledSkillText('references/delivery-files.md') + '\n' + loadBundledSkillText('references/assessment.md')
+      loadBundledSkillText('references/delivery-files.md')
+    const assessmentPrompt = loadBundledSkillText('references/assessment.md')
     const disposers = [
       child.tools.restrict({ allow: [] }),
       child.systemPrompt.section({ name: 'opc-delivery', order: 1,
-        text: () => live.followupPrompt ?? deliveryPrompt, complete: true, interpolate: false }),
+        text: () => live.followupPrompt ?? (live.round?.assessment ? assessmentPrompt : deliveryPrompt), complete: true, interpolate: false }),
     ]
     const registered = new Set<string>()
     live.registerRound = round => {
@@ -260,7 +263,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
           const current = live.round?.tools.get(name)
           if (!current) throw new Error('请先继续当前应用准备')
           return current.execute(...args)
-        } }, { when: () => Boolean(live.round) }))
+        } }, { when: () => Boolean(live.round?.tools.has(name)) }))
       }
     }
     if (live.round) live.registerRound(live.round)
@@ -330,7 +333,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
     const portLocked = job.portAuto !== true
     const updating = job.deliveryMode ? job.deliveryMode === 'update' : Boolean(job.upgrade)
     const inspectActions = [
-      'inventory', 'scan_routes_and_pages', 'read', 'read_current_proposal', 'read_failed', 'reference', 'template',
+      'source_overview', 'inventory', 'scan_routes_and_pages', 'read', 'read_current_proposal', 'read_failed', 'reference', 'template',
       'inspect_local_storage', 'read_go_dependency', 'resources', 'config_values', 'read_source_connection',
       ...(updating ? ['active_version', 'version_file', 'database_schema'] : []),
     ]
@@ -346,10 +349,8 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
     const prevPlan = previousPlan && Buffer.byteLength(JSON.stringify(previousPlan)) <= 16_000 ? previousPlan : undefined
     const taskInstruction = assessment
       ? `当前是${assessment.phase === 'build' ? '构建产物' : '运行版本'}验收阶段。先通过 opc_delivery_observe 读取事实，然后提交 opc_delivery_assess 结论。`
-      : isRepair
-      ? '沿用已确认方案，先用失败制品核实根因，只修复导致中断的问题。'
-      : previousPlan ? '从已有方案、暂存文件与上次中断位置继续。保留已确认内容，修正有误字段后提交完整提案。'
-        : job.analysisFailure ? '根据上次的校验反馈继续。尚无已通过校验的提案，沿用可用的暂存文件，补齐并提交完整提案。'
+      : job.analysisFailure || previousPlan ? '根据本轮已保存的草稿、暂存文件和上次反馈继续，只补缺项和失败相关证据。'
+      : isRepair ? '先核对本次失败日志和对应交付文件，沿用已确认方案，只修复导致中断的问题。'
         : '按技能的三步完成本次应用改造。'
 
     const timeout = new AbortController()
@@ -357,7 +358,10 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
     let deadline: ReturnType<typeof setTimeout> | undefined
     const setDeadline = (ms: number) => {
       clearTimeout(deadline)
-      deadline = setTimeout(() => timeout.abort(new Error('AI 分析超时，原源码和已有回答已保留。请继续准备。')), ms)
+      deadline = setTimeout(() => timeout.abort(new Error(ms === REPLY_TIMEOUT_MS
+        ? '等待确认超时。已保留当前方案，可以继续准备。'
+        : assessment ? 'AI 部署验收达到 15 分钟上限，可以重新验收。'
+          : 'AI 分析达到 15 分钟上限。已保留当前草稿和回答，可以继续准备。')), ms)
       deadline.unref()
     }
     let wakeReply: (() => void) | undefined
@@ -377,6 +381,16 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
       if (!active) throw new Error('找不到当前生效版本')
       return { ...active, storage_mounts: app.storage_mounts ?? active.storage_mounts }
     })().catch(error => { activeVersion = undefined; throw error })
+    const activePlans = new Map<number, Promise<AppDocument>>()
+    const readActivePlan = (active: AppDocument) => {
+      if (!active.download_urls?.['delivery.json']) return undefined
+      const existing = activePlans.get(active.version)
+      if (existing) return existing
+      const plan = delivery.platform(`/${job.slug}/versions/${active.version}/artifacts/delivery.json`, appCtxId, { signal: abort })
+        .catch(error => { activePlans.delete(active.version); throw error })
+      activePlans.set(active.version, plan)
+      return plan
+    }
     const readActiveSnapshot = async (active: AppDocument) => {
       if (!active.download_urls?.['confirmed-deployment.json']) return undefined
       const snapshot = await delivery.platform(`/${job.slug}/versions/${active.version}/artifacts/confirmed-deployment.json`, appCtxId)
@@ -402,6 +416,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
     const live = getSession(job.id, appCtxId)
     const round: AnalysisRound = {
       tools: new Map(),
+      assessment: Boolean(assessment),
       ready: sessionReady.promise,
       async reply(text, turnSignal) {
         if (assessment) return worker({ action: 'redact_feedback', root, text: text.slice(0, 20_000) }, AbortSignal.any([abort, turnSignal]))
@@ -415,7 +430,9 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
         return safeText
       },
     }
-    const register = (tool: ToolDefinition) => round.tools.set(tool.name, tool)
+    const register = (tool: ToolDefinition) => {
+      if (!assessment || ['opc_delivery_observe', 'opc_delivery_assess'].includes(tool.name)) round.tools.set(tool.name, tool)
+    }
     const output = jsonOutput
     register(defineTool({ name: 'opc_delivery_observe',
       description: '读取候选版本实际事实。state 读取状态和日志；运行态 http 或 operation 必须用 target 指定交付契约中的只读验收目标 ID。' +
@@ -473,7 +490,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
       },
     }))
     register(defineTool({ name: 'opc_delivery_inspect',
-      description: '只读检查应用。inventory 查看导入源码清单；read 或 read_failed 传 path；read_current_proposal 读取已接受的全量方案，可传 contract.configs 等字段作为 path，用返回的 next_start 作为续读 start；resources 读取平台资源；config_values 读取配置生效值；reference 传 name；template 传 language 和 version。也可用 scan_routes_and_pages、inspect_local_storage、read_go_dependency 和 read_source_connection。' +
+      description: '只读检查应用。source_overview 查看重点文件和可用的版本变更；inventory 分页读取完整源码清单；read 或 read_failed 传 path；read_current_proposal 读取已接受的方案，可传 contract.configs 等字段及 next_start。resources 读取平台资源；config_values 读取配置生效值；reference 传文件名，例如 contract.md；template 传 language 和 version。也可用 scan_routes_and_pages、inspect_local_storage、read_go_dependency 和 read_source_connection。' +
         (updating ? 'active_version 读取线上基线；version_file 传 path 读取该版本文件；database_schema 读取应用专属 PostgreSQL 的结构。' : ''),
       parameters: {
         action: { type: 'string', enum: inspectActions, required: true },
@@ -494,12 +511,23 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
       }, output,
       async execute(args) {
         if (!inspectActions.includes(args.action)) throw new Error('当前部署任务不支持该读取操作')
-        if (args.action === 'reference' && !['delivery-files.md', 'contract.md', 'framework-checks.md'].includes(args.name ?? '')) {
+        const referenceName = args.name?.endsWith('.md') ? args.name : `${args.name ?? ''}.md`
+        if (args.action === 'reference' && !['delivery-files.md', 'contract.md', 'framework-checks.md'].includes(referenceName)) {
           throw new Error('请读取 delivery-files.md、contract.md 或 framework-checks.md')
         }
         job.events.push(formatToolStep(args.action, args.path, args.language))
         delivery.core.emit('change')
         if (args.action === 'read_current_proposal') return JSON.stringify(readCurrentProposal(job.proposal, args.path, args.start))
+        if (args.action === 'source_overview') {
+          const baseline = updating ? await readActiveVersion()
+            .then(active => delivery.localAnalysisBaseline(job.slug, active, appCtxId)).catch(() => undefined) : undefined
+          try {
+            return JSON.stringify(await worker({ action: 'source_overview', root, start: args.start, baseline_inventory: baseline?.inventory }, abort))
+          } catch (error) {
+            if (!baseline?.inventory || abort.aborted) throw error
+            return JSON.stringify(await worker({ action: 'source_overview', root, start: args.start }, abort))
+          }
+        }
         if (args.action === 'resources') {
           const response = await delivery.platform('/resources', appCtxId, { query: { slug: job.slug } })
           return JSON.stringify((response.resources ?? []).map(({ id, name, type, env_keys, is_default, supports_auto_migration, host, port, database_name }: AppDocument) =>
@@ -511,9 +539,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
         }
         if (args.action === 'active_version') {
           const active = await readActiveVersion()
-          const plan = active.download_urls?.['delivery.json']
-            ? await delivery.platform(`/${job.slug}/versions/${active.version}/artifacts/delivery.json`, appCtxId)
-            : undefined
+          const plan = await readActivePlan(active)
           const snapshot = await readActiveSnapshot(active)
           const baseline = { version: active.version, config_revision: active.config_revision, container_port: active.container_port,
             configs: (active.app_config ?? snapshot?.app_config ?? []).map(({ key, value, effective_value, secret, resource_id, resource_key, has_value, preserve_on_upgrade }: AppDocument) =>
@@ -551,7 +577,8 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
           abort.throwIfAborted()
           return JSON.stringify(result.matched_template ?? null)
         }
-        return JSON.stringify(await worker({ ...args, root, values_visible: true, revision: job.failedRevision || job.revision }, abort))
+        return JSON.stringify(await worker({ ...args, ...(args.action === 'reference' ? { name: referenceName } : {}),
+          root, values_visible: true, revision: job.failedRevision || job.revision }, abort))
       } }))
     register(defineTool({ name: 'opc_delivery_propose_file', description: '暂存技能规定的 Dockerfile、配置或 SQL 文件。在 opc_delivery_submit 的 changes 中引用 ID 和实际部署路径。',
       parameters: {
@@ -571,7 +598,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
         return JSON.stringify(res)
       } }))
     register(defineTool({ name: 'opc_delivery_draft',
-      description: '按段暂存较大的提案。status 查询已保存段号；save 传 section、part、last，以及 content 或 items；clear 清空指定 section。完整后用 opc_delivery_submit 只传 draft_id。',
+      description: '按段暂存较大的提案。status 查询已保存段号；save 传 section、part、last，以及 content 或 items；clear 清空指定 section。完整后调用 opc_delivery_submit_draft。',
       parameters: {
         action: { type: 'string', enum: ['status', 'save', 'clear'], required: true },
         section: { type: 'string', description: 'proposal 或单个字段，如 contract.configs、skill_markdown、file.docker、reference.guide' },
@@ -593,22 +620,26 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
         return JSON.stringify(result)
       },
     }))
-    register(defineTool({ name: 'opc_delivery_submit', description: '提交完整提案。结构化参数包含完整的 contract，数据计划放在 contract.data_plan。大提案用 opc_delivery_draft 分段保存，最后只传 draft_id。若已暂存文件，changes 可仅传 {id, path, reason, group}。',
-      parameters: proposalParameters(port, portLocked, updating), output,
-      async execute(args) {
+    let submitting = false
+    async function submitProposal(args: AppDocument, currentDraft = false, inherit: string[] = []) {
+      if (assessment) throw new Error('当前正在验收，改造需回到原任务继续')
+      if (submitting) throw new Error('当前提案正在校验，请等待校验结果')
+      submitting = true
+      try {
         if (job.status !== 'analyzing') throw new Error('本轮已提交方案')
         if (validationStopped) throw new Error('技术方案连续校验未通过，已停止自动重试')
         job.events.push(formatToolStep('submit'))
         delivery.core.emit('change')
         const { draft_id, proposal, ...fields } = args
-        if (draft_id && (proposal || Object.values(fields).some(value => value !== undefined))) {
-          throw new Error('提交分段提案时只传 draft_id')
-        }
-        const savedDraft = draft_id
-          ? await worker({ action: 'assemble_proposal', root, draft_revision: job.revisionCount ?? 0, draft_id }, abort)
-          : undefined
         let candidate: AppDocument | undefined
         try {
+          if (draft_id && (proposal || Object.values(fields).some(value => value !== undefined))) {
+            throw new Error('请用 opc_delivery_submit_draft 提交当前草稿')
+          }
+          const savedDraft = currentDraft || draft_id
+            ? await worker({ action: currentDraft ? 'assemble_current_proposal' : 'assemble_proposal',
+              root, draft_revision: job.revisionCount ?? 0, draft_id }, abort)
+            : undefined
           try {
             candidate = proposal ? JSON.parse(proposal) : { issues: [], unresolved: [], changes: [], decisions: [], ...(savedDraft ?? fields) }
           } catch (error) {
@@ -621,6 +652,52 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
           }
           if (!candidate.contract || typeof candidate.contract !== 'object' || Array.isArray(candidate.contract)) {
             throw new Error('缺少有效的 contract 对象。请补齐 schema_version、runtime、build_context 等必填字段，并提交完整提案。')
+          }
+          if (inherit.length) {
+            if (!updating) throw new Error('只有应用更新可以继承线上契约字段')
+            const active = await readActiveVersion()
+            const baseline = inherit.some(field => field !== 'skill') ? await readActivePlan(active) : undefined
+            for (const field of new Set(inherit)) {
+              if (field === 'skill') {
+                const local = await delivery.localAnalysisBaseline(job.slug, active, appCtxId)
+                if (candidate.skill_markdown !== undefined) throw new Error('已提供技能正文，请去掉 inherit 中的 skill')
+                if (!local?.proposal?.skill_markdown) throw new Error('本机缺少可核对的线上技能正文，请保存本次技能正文')
+                candidate.skill_markdown = local.proposal.skill_markdown
+                candidate.skill_references ??= local.proposal.skill_references
+                continue
+              }
+              if (!['configs', 'apis', 'pages'].includes(field)) throw new Error('不支持继承该字段')
+              if (Object.hasOwn(candidate.contract, field)) throw new Error(`已提供 contract.${field}，请从继承清单中删去该字段`)
+              const original = baseline?.contract?.[field]
+              if (!Array.isArray(original)) throw new Error(`线上缺少 contract.${field}，请补齐本次提案的该字段`)
+              if (field === 'configs') {
+                const snapshot = active.app_config == null ? await readActiveSnapshot(active) : undefined
+                const rows: AppDocument[] = active.app_config ?? snapshot?.app_config ?? []
+                const live = new Map(rows.map(row => [row.key, row]))
+                const missing = original.filter(config => {
+                  const row = live.get(config.key)
+                  return !row || (row.resource_id ? !row.resource_key : !row.has_value && row.value == null)
+                }).map(config => config.key)
+                if (missing.length) throw new Error(`这些配置缺少可沿用的生效值，请暂存完整配置及各自的取值来源：${missing.join('、')}`)
+                candidate.contract.configs = original.map(({ value: _value, value_plan: _valuePlan,
+                  resource_id: _resourceId, resource_key: _resourceKey, ...declaration }) => {
+                  const current = live.get(declaration.key)!
+                  return current.resource_id
+                    ? { ...declaration, resource_id: current.resource_id, resource_key: current.resource_key, value_plan: { kind: 'resource' } }
+                    : { ...declaration, value_plan: { kind: 'inherit' } }
+                })
+              } else candidate.contract[field] = original
+            }
+          }
+          if (savedDraft) {
+            const missing = ['summary', 'readiness', 'skill_markdown'].filter(field => candidate![field] == null)
+            const blocked = candidate.unresolved?.length || candidate.contract.unresolved?.length
+            const required = ['schema_version', 'name', 'description', 'runtime', 'build_context', 'storage_mounts', 'apis', 'pages']
+            if (!blocked) required.push('data_plan', 'configs')
+            for (const field of required) {
+              if (candidate.contract[field] == null) missing.push(`contract.${field}`)
+            }
+            if (missing.length) throw new Error(`提案草稿缺少以下字段，请补齐后提交：${missing.join('、')}`)
           }
           candidate.contract = { ...candidate.contract, slug: job.slug, base_url: job.url }
           candidate.delivery_format = 1
@@ -687,10 +764,10 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
                 : change?.path ? Object.values(drafts).findLast(draft => draft.path === change.path) : undefined)
             } catch {}
           }
-          const rejected = fingerprint({ proposal: candidate ?? args, referencedDrafts, reason: detail })
-          validationStopped = rejectedProposals.has(rejected) || consecutiveValidationErrors >= MAX_REPEATED_VALIDATION_ERRORS ||
+          const rejected = candidate ? fingerprint({ proposal: candidate, referencedDrafts, reason: detail }) : undefined
+          validationStopped = (rejected !== undefined && rejectedProposals.has(rejected)) || consecutiveValidationErrors >= MAX_REPEATED_VALIDATION_ERRORS ||
             validationErrors.length >= MAX_VALIDATION_FAILURES
-          rejectedProposals.add(rejected)
+          if (rejected) rejectedProposals.add(rejected)
           if (!duplicateError) job.events.push(`提案校验未通过：${detail}`)
           delivery.core.emit('change')
           if (validationStopped) cancel()
@@ -700,7 +777,20 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
         return questions.length
           ? `方案已保存，等待用户回复。请在当前对话中列出待确认的问题与可选方案，再结束本轮：\n${questions.join('\n')}`
           : '方案已通过校验并保存。请向用户说明关键改造和待填项。OPC 随后生成交付包，实际准备结果以任务状态为准。'
-      } }))
+      } finally {
+        submitting = false
+      }
+    }
+    register(defineTool({ name: 'opc_delivery_submit', description: '直接提交小型完整提案。结构化参数包含完整 contract，数据计划放在 contract.data_plan。大型提案请调用 opc_delivery_submit_draft。',
+      parameters: proposalParameters(port, portLocked, updating), output,
+      execute: args => submitProposal(args),
+    }))
+    register(defineTool({ name: 'opc_delivery_submit_draft', description: '提交当前任务中由 opc_delivery_draft 保存的草稿。系统自动读取本轮草稿。' +
+      (updating ? '仅当你已验证与线上版本兼容时，用 inherit 指定省略并沿用的字段。' : ''),
+      parameters: { ...(updating ? { inherit: { type: 'array', items: { type: 'string', enum: ['configs', 'apis', 'pages', 'skill'] } } as const } : {}) },
+      output,
+      execute: args => submitProposal({}, true, args.inherit),
+    }))
     live.followupPrompt = undefined
     live.round = round
     let analysis: AgentHandle
@@ -752,14 +842,14 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
       if (!job.keepCurrentSession && titles && titles.get(session)?.source.kind !== 'user') {
         titles.rename(session, `部署${job.name}`)
       }
-      const previous = (job.published || job.upgrade)
+      const previous = !assessment && (job.published || job.upgrade)
         ? await delivery.platform('/' + job.slug, appCtxId).catch(() => undefined)
         : undefined
-      const runtimeLogs = job.published && !hasDeploymentLog
+      const runtimeLogs = !assessment && job.published && !hasDeploymentLog
         ? await delivery.platform('/' + job.slug + '/logs', appCtxId).catch(() => undefined)
         : undefined
 
-      if (isRepair || (job.published && (previous?.error_message || previous?.build_log || runtimeLogs?.runtime_logs))) {
+      if (!assessment && (isRepair || (job.published && (previous?.error_message || previous?.build_log || runtimeLogs?.runtime_logs)))) {
         const mergedFailure = [
           job.failureContext,
           !hasDeploymentLog && previous?.error_message,
@@ -797,8 +887,20 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
       } : undefined
 
       abort.throwIfAborted()
-      const waitingForReply = job.status === 'review' && analysisQuestions(job.proposal).length > 0
-      const taskContext = JSON.stringify({
+      const waitingForReply = !assessment && job.status === 'review' && analysisQuestions(job.proposal).length > 0
+      const draft = !assessment && Boolean(job.analysisFailure || job.proposal || job.events.includes('🔄 正在继续准备应用'))
+        ? await worker({ action: 'proposal_draft_status', root, draft_revision: job.revisionCount ?? 0 }, abort).catch(() => undefined)
+        : undefined
+      abort.throwIfAborted()
+      const taskContext = JSON.stringify(assessment ? {
+        name: job.name,
+        slug: job.slug,
+        request_id: job.requestId,
+        assessment_phase: assessment.phase,
+        task: taskInstruction,
+        contract: { verification: { targets: job.proposal?.contract?.verification?.targets ?? [] },
+          data_plan: { strategy: job.proposal?.contract?.data_plan?.strategy } },
+      } : {
         name: job.name,
         description: job.description ?? '',
         slug: job.slug,
@@ -811,6 +913,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
         instructions: portInstructions + repairInstructions,
         user_answers: job.feedbackHistory || feedback,
         previous_validation_failure: job.analysisFailure ?? '',
+        draft_sections: draft?.available ? draft.sections : undefined,
         draft_file_changes: draftFileChanges,
         analysis_mode: isRepair ? 'repair' : 'analysis',
         existing_deployment: Boolean(job.upgrade || job.published),
@@ -819,7 +922,6 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
         failed_snapshot: job.failedSnapshot,
         failure_log: job.failureContext ?? '',
         deployment_log: hasDeploymentLog ? '先调用 opc_delivery_inspect，action=read_failed，path=@deployment/logs，读取本次构建、部署与启动日志。用返回的 next_start 继续读取，直到定位报错和根因。' : undefined,
-        assessment_phase: assessment?.phase,
         task: waitingForReply ? '请结合 previous_plan 中的待确认事项处理接下来收到的用户回复。' : taskInstruction,
       })
       analysis.agent.inject({
@@ -893,7 +995,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
         if (providerMessage && !invalidOutput && !networkError) throw new Error(reason)
         if (attempt === 2) {
           if (/(?:timed?\s*out|timeout|AI.*超时)/i.test(reason)) {
-            throw new Error('AI 分析超时，原源码和已有回答已保留。请重试分析。')
+            throw new Error('AI 服务请求超时。已保留当前草稿，可以继续准备或切换模型。')
           }
           if (/(?:connection\s*error|connection\s*reset|connect\s*timeout|ECONNRESET|ETIMEDOUT|fetch failed)/i.test(reason)) {
             throw new Error('AI 服务连接中断，原源码和已有回答已保留。请检查模型连接后重新分析。')
@@ -906,9 +1008,9 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
           : `🔄 正在修正应用准备检查（${attempt + 1}/2）`)
         delivery.core.emit('change')
         prompt = invalidOutput && !assessment
-          ? `${reason}。用 opc_delivery_draft 的 status 查看已保存的字段和下一段编号，继续分段暂存并在最后只提交 draft_id。若继续受限，减少每段内容。保留完整配置、接口和技能内容。`
+          ? `${reason}。用 opc_delivery_draft 的 status 查看已保存的字段和下一段编号，补齐后调用 opc_delivery_submit_draft。若继续受限，减少每段内容。`
           : !assessment && !job.proposal
-            ? `尚无已通过校验的方案。沿用可用的暂存文件，按反馈补齐并提交完整提案：${reason}`
+            ? `用 opc_delivery_draft 的 status 确认已有内容。沿用已保存的段，只补反馈指出的问题。提交草稿用 opc_delivery_submit_draft，小型完整提案可直接提交：${reason}`
           : `先用 read_current_proposal 读取已接受的相关字段并保留完整方案，按以下反馈只修正需要改动的字段。需要补证据时只重读对应位置：${reason}`
       }
     } finally {

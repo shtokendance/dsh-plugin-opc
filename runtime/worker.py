@@ -1176,7 +1176,7 @@ def validate_config_origins(root: Path, contract: dict):
 def main(body):
     root = Path(body["root"]).resolve()
     action = body["action"]
-    if action in {"stage_proposal", "proposal_draft_status", "clear_proposal_section", "assemble_proposal"}:
+    if action in {"stage_proposal", "proposal_draft_status", "clear_proposal_section", "assemble_proposal", "assemble_current_proposal"}:
         return proposal_draft(root, action, body)
     if action == "read_skill_reference":
         name = body.get("name")
@@ -1274,10 +1274,36 @@ def main(body):
         return undo_source_sync(root, str(body.get("revision") or ""), force=body.get("force") is True)
     if action == "source_configuration":
         return source_configuration(root, values_visible=body.get("values_visible") is True)
+    if action == "source_overview":
+        files = d.load(root / "review/inventory.json")["files"]
+        paths = [f["path"] for f in files]
+        roots = sorted({path.split("/", 1)[0] for path in paths})
+        entries = [path for path in paths if re.fullmatch(
+            r"Dockerfile(?:\..+)?|(?:Containerfile|Makefile|Procfile|Justfile)|(?:compose|docker-compose)\..+|"
+            r"(?:start|entrypoint|launch|run)(?:[-_.].*)?|(?:package|deno|composer)\.json|"
+            r"(?:pom\.xml|build\.gradle(?:\.kts)?|Gemfile|go\.mod|Cargo\.toml|mix\.exs|"
+            r"pyproject\.toml|requirements.*\.txt|.+\.(?:csproj|fsproj|sln))", Path(path).name, re.IGNORECASE)]
+        result = {"file_count": len(paths), "roots": roots[:80], "root_count": len(roots),
+                  "entry_candidates": entries[:80], "entry_candidate_count": len(entries)}
+        baseline_path = body.get("baseline_inventory")
+        if baseline_path:
+            old_files = d.load(Path(baseline_path))["files"]
+            old = {f["path"]: f["sha256"] for f in old_files}
+            current = {f["path"]: f["sha256"] for f in files}
+            changes = ([{"path": path, "state": "added" if path not in old else "modified"}
+                        for path, sha in current.items() if old.get(path) != sha] +
+                       [{"path": path, "state": "removed"} for path in old if path not in current])
+            entry_paths = set(entries)
+            changes.sort(key=lambda change: (change["path"] not in entry_paths, change["path"]))
+            start = max(1, int(body.get("start", 1)))
+            result.update(changes=changes[start - 1:start + 199], change_count=len(changes),
+                          next_start=start + 200 if start + 199 < len(changes) else None)
+        return result
     if action == "inventory":
         files = d.load(root / "review/inventory.json")["files"]
         start = max(0, int(body.get("start", 1)) - 1)
-        result: dict = {"files": [{"path": f["path"], "bytes": f["bytes"]} for f in files[start:start+500]], "total": len(files)}
+        result: dict = {"files": [{"path": f["path"], "bytes": f["bytes"]} for f in files[start:start+500]], "total": len(files),
+                        "next_start": start + 501 if start + 500 < len(files) else None}
         source_dir, _ = resolve_source_dir(root, required=False)
         if start == 0 and source_dir.is_dir():
             try:
