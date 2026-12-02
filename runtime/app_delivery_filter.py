@@ -1,0 +1,257 @@
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path, PurePosixPath
+
+
+NOISE_DIR_NAMES = {
+    "logs", "log", "tmp", "temp",
+    "backups", "backup", "workbench-backups",
+    "test-results", "playwright-report", "htmlcov", "coverage",
+}
+
+NOISE_SUFFIXES = {
+    ".log", ".old", ".bak", ".tmp", ".swp", ".swo", ".orig", ".rej", ".dmp", ".pid",
+    ".ldb", ".pma", ".binarypb", ".baj", ".baf", ".journal",
+    ".pyc", ".pyo", ".class", ".o", ".obj",
+    ".exe", ".dll", ".so", ".dylib", ".dmg", ".pkg", ".msi",
+    ".zip", ".tar", ".gz", ".tgz", ".rar", ".7z",
+    ".mp4", ".mov", ".avi", ".mp3", ".wav",
+    ".woff", ".woff2", ".ttf", ".eot", ".map",
+}
+
+PRESERVED_ANALYSIS_NAMES = {
+    ".gitignore", ".dockerignore", ".npmrc", ".yarnrc", ".yarnrc.yml",
+}
+
+
+def is_preserved_analysis_file(rel_path: str) -> bool:
+    name = PurePosixPath(rel_path).name
+    lower = name.lower()
+    if lower in PRESERVED_ANALYSIS_NAMES:
+        return True
+    if lower == ".env" or lower.startswith(".env."):
+        return True
+    return False
+
+
+def _glob_to_regex(pattern: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "*":
+            if i + 1 < n and pattern[i + 1] == "*":
+                if i + 2 < n and pattern[i + 2] == "/":
+                    out.append("(?:.*/)?")
+                    i += 3
+                else:
+                    out.append(".*")
+                    i += 2
+            else:
+                out.append("[^/]*")
+                i += 1
+        elif ch == "?":
+            out.append("[^/]")
+            i += 1
+        elif ch == "[":
+            j = i + 1
+            if j < n and pattern[j] in ("!", "^"):
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                j += 1
+            if j >= n:
+                out.append(re.escape(ch))
+                i += 1
+            else:
+                inner = pattern[i + 1:j]
+                if inner.startswith("!"):
+                    inner = "^" + inner[1:]
+                out.append("[" + inner + "]")
+                i = j + 1
+        else:
+            out.append(re.escape(ch))
+            i += 1
+    return "".join(out)
+
+
+class _IgnoreRule:
+    def __init__(self, base: str, raw: str):
+        self.base = base
+        line = raw.rstrip("\r\n")
+        self.negated = False
+        self.dir_only = False
+        self.anchored = False
+        self.regex: re.Pattern[str] | None = None
+        self.clean_dir_prefix: str | None = None
+
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            return
+        if stripped.startswith("!"):
+            self.negated = True
+            stripped = stripped[1:]
+        if not stripped:
+            return
+        if stripped.endswith("/"):
+            self.dir_only = True
+            stripped = stripped.rstrip("/")
+        if stripped.startswith("/"):
+            self.anchored = True
+            stripped = stripped.lstrip("/")
+        elif "/" in stripped:
+            self.anchored = True
+        if not stripped:
+            return
+
+        if not self.negated and self.dir_only and not any(c in stripped for c in "*?["):
+            prefix = f"{base}/{stripped}" if base else stripped
+            self.clean_dir_prefix = prefix.strip("/")
+
+        body = _glob_to_regex(stripped)
+        if self.anchored:
+            expr = f"^{body}(?:/.*)?$" if self.dir_only else f"^{body}(?:/.*)?$"
+        else:
+            expr = f"^(?:.*/)?{body}(?:/.*)?$"
+        self.regex = re.compile(expr)
+        if self.dir_only:
+            dir_expr = f"^{body}$" if self.anchored else f"^(?:.*/)?{body}$"
+            self.dir_exact_regex: re.Pattern[str] | None = re.compile(dir_expr)
+            sub_expr = f"^{body}/.*$" if self.anchored else f"^(?:.*/)?{body}/.*$"
+            self.dir_sub_regex: re.Pattern[str] | None = re.compile(sub_expr)
+        else:
+            self.dir_exact_regex = None
+            self.dir_sub_regex = None
+
+    def matches(self, rel_path: str, is_dir: bool) -> bool:
+        if self.regex is None:
+            return False
+        if self.base:
+            prefix = self.base + "/"
+            if not rel_path.startswith(prefix):
+                return False
+            sub = rel_path[len(prefix):]
+        else:
+            sub = rel_path
+        if self.dir_only:
+            if is_dir and self.dir_exact_regex and self.dir_exact_regex.match(sub):
+                return True
+            if self.dir_sub_regex and self.dir_sub_regex.match(sub):
+                return True
+            return False
+        return bool(self.regex.match(sub))
+
+
+class IgnoreMatcher:
+    def __init__(self, rules: list[_IgnoreRule] | None = None):
+        self.rules = rules or []
+        self.has_negations = any(r.negated for r in self.rules)
+
+    @classmethod
+    def from_source(cls, source_dir: Path | None, excluded_dirs: set[str] | None = None) -> "IgnoreMatcher":
+        if source_dir is None or not source_dir.is_dir():
+            return cls([])
+        skip = excluded_dirs or set()
+        ignore_files: list[tuple[int, str, Path]] = []
+        for parent, dirs, names in os.walk(source_dir, followlinks=False):
+            rel_parent = Path(parent).relative_to(source_dir).as_posix()
+            base = "" if rel_parent == "." else rel_parent
+            depth = 0 if not base else base.count("/") + 1
+            for fname in (".gitignore", ".dockerignore"):
+                if fname in names:
+                    p = Path(parent) / fname
+                    if p.is_file() and not p.is_symlink():
+                        ignore_files.append((depth, base, p))
+            dirs[:] = sorted(
+                d for d in dirs
+                if d not in skip and not d.startswith(".") and d.lower() not in NOISE_DIR_NAMES
+                and not (Path(parent) / d).is_symlink()
+            )
+        ignore_files.sort(key=lambda item: (item[0], item[1], item[2].name))
+        rules: list[_IgnoreRule] = []
+        for _, base, path in ignore_files:
+            try:
+                text = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            for line in text.splitlines():
+                rule = _IgnoreRule(base, line)
+                if rule.regex is not None:
+                    rules.append(rule)
+        return cls(rules)
+
+    def is_ignored(self, rel_path: str, is_dir: bool = False) -> bool:
+        ignored = False
+        for rule in self.rules:
+            if rule.matches(rel_path, is_dir):
+                ignored = not rule.negated
+        return ignored
+
+    def matched_dir_prefix(self, rel_path: str) -> str | None:
+        matched: str | None = None
+        for rule in self.rules:
+            if rule.matches(rel_path, False):
+                if rule.negated:
+                    matched = None
+                elif rule.clean_dir_prefix:
+                    matched = rule.clean_dir_prefix
+        return matched
+
+
+def classify_analysis_noise(rel_path: str, matcher: IgnoreMatcher | None = None) -> tuple[str | None, str | None]:
+    parts = PurePosixPath(rel_path).parts
+    if not parts:
+        return None, None
+    parents = parts[:-1]
+    for idx, part in enumerate(parents):
+        if part.startswith("."):
+            return "hidden_dir", "/".join(parts[:idx + 1])
+    if is_preserved_analysis_file(rel_path):
+        return None, None
+    if matcher is not None and matcher.is_ignored(rel_path, is_dir=False):
+        prefix = matcher.matched_dir_prefix(rel_path)
+        if not prefix and parents:
+            prefix = parents[0]
+        return "gitignore", prefix
+    for idx, part in enumerate(parents):
+        if part.lower() in NOISE_DIR_NAMES:
+            return "noise_dir", "/".join(parts[:idx + 1])
+    suffix = PurePosixPath(parts[-1]).suffix.lower()
+    if suffix in NOISE_SUFFIXES:
+        return "noise_file", parents[0] if parents else parts[-1]
+    return None, None
+
+
+def filter_analysis_files(files: list[dict], source_dir: Path | None, excluded_dirs: set[str] | None = None) -> tuple[list[dict], dict]:
+    matcher = IgnoreMatcher.from_source(source_dir, excluded_dirs)
+    kept: list[dict] = []
+    buckets: dict[tuple[str, str], int] = {}
+    suggested_excludes: set[str] = set()
+    total_filtered = 0
+
+    for item in files:
+        rel = item["path"]
+        reason, group = classify_analysis_noise(rel, matcher)
+        if reason is None:
+            kept.append(item)
+            continue
+        total_filtered += 1
+        key_group = group or PurePosixPath(rel).parts[0]
+        buckets[(key_group, reason)] = buckets.get((key_group, reason), 0) + 1
+        if reason in ("gitignore", "noise_dir") and group and not any(p.startswith(".") for p in PurePosixPath(group).parts):
+            suggested_excludes.add(group)
+
+    directories = [
+        {"path": path, "count": count, "reason": reason}
+        for (path, reason), count in sorted(buckets.items(), key=lambda kv: (-kv[1], kv[0][0]))[:30]
+    ]
+    summary = {
+        "total_filtered": total_filtered,
+        "directories": directories,
+        "suggested_build_exclude": sorted(suggested_excludes)[:40],
+    }
+    return kept, summary

@@ -34,8 +34,10 @@ ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SLUG = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 EXCLUDED = {
     ".git", ".svn", ".hg", ".worktrees", ".git-worktrees",
-    ".idea", ".vscode", ".vs", ".fleet", ".claude",
+    ".idea", ".vscode", ".vs", ".fleet", ".claude", ".cursor", ".codex", ".openai", ".windsurf", ".trae", ".gemini",
+    ".tools", ".test-artifacts",
     "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".gradle",
+    ".next", ".nuxt", ".svelte-kit", ".turbo", ".parcel-cache", ".vite", ".cache", ".nyc_output", ".tox", ".nox", ".eggs",
     "__MACOSX", ".DS_Store", "Thumbs.db",
 }
 # SQLite engine automatically generates transient WAL/SHM files during readonly inspections
@@ -448,6 +450,18 @@ def view(args):
         print(f"{i}: " + ("[REDACTED: inspect locally without transmitting credentials]" if i in hidden else line))
 
 
+def _load_ignore_matcher(source):
+    try:
+        import sys
+        runtime_dir = str(Path(__file__).resolve().parents[2])
+        if runtime_dir not in sys.path:
+            sys.path.insert(0, runtime_dir)
+        from app_delivery_filter import IgnoreMatcher
+        return IgnoreMatcher.from_source(Path(source), EXCLUDED)
+    except Exception:
+        return None
+
+
 def source_context_files(source, contract, *, pending=(), directories=None):
     excludes = contract.get("build_exclude", [])
     require(isinstance(excludes, list), "build_exclude 必须是相对路径数组")
@@ -457,11 +471,26 @@ def source_context_files(source, contract, *, pending=(), directories=None):
         require(path.parts, "build_exclude 不能排除整个项目")
         excluded_paths.add(path)
 
-    def excluded(path, directory=False):
+    ignore_matcher = _load_ignore_matcher(source)
+    explicit_paths = {relative_path(entry) for entry in contract["build_context"]}
+
+    def has_explicit_descendant(dir_path):
+        return any(dir_path in ep.parents for ep in explicit_paths)
+
+    def excluded(path, directory=False, from_walk=False):
         parents = path.parts if directory else path.parts[:-1]
-        return (path in excluded_paths or any(parent in excluded_paths for parent in path.parents)
+        if (path in excluded_paths or any(parent in excluded_paths for parent in path.parents)
                 or any(part in EXCLUDED for part in path.parts) or any(part.startswith(".") for part in parents)
-                or (not directory and path.name.endswith(("-wal", "-shm"))))
+                or (not directory and path.name.endswith(("-wal", "-shm")))):
+            return True
+        if from_walk and ignore_matcher is not None and path not in explicit_paths:
+            if directory:
+                if not ignore_matcher.has_negations and not has_explicit_descendant(path) and ignore_matcher.is_ignored(path.as_posix(), is_dir=True):
+                    return True
+            else:
+                if ignore_matcher.is_ignored(path.as_posix(), is_dir=False):
+                    return True
+        return False
 
     pending_paths = {PurePosixPath(name) for name in pending}
     files = {}
@@ -479,12 +508,12 @@ def source_context_files(source, contract, *, pending=(), directories=None):
                 directories.add(path.as_posix())
             for parent, dirs, names in os.walk(p, followlinks=False):
                 base = PurePosixPath(Path(parent).relative_to(source).as_posix())
-                dirs[:] = [name for name in dirs if not excluded(base / name, directory=True)]
+                dirs[:] = [name for name in dirs if not excluded(base / name, directory=True, from_walk=True)]
                 for name in dirs:
                     require(not (Path(parent) / name).is_symlink(), "交付范围包含符号链接，请从 build_context 排除：" + (base / name).as_posix())
                 for name in names:
                     item_path = base / name
-                    if excluded(item_path):
+                    if excluded(item_path, from_walk=True):
                         continue
                     item = Path(parent) / name
                     require(not item.is_symlink() and item.is_file(), "交付范围包含符号链接或特殊文件，请排除：" + item_path.as_posix())

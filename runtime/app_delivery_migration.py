@@ -558,17 +558,43 @@ def scan_app_routes_and_pages(source: Path, *, build_context: list[str] | None =
     - All frontend pages AND SPA sub-views/panels with path, purpose, and source line evidence.
     - Runtime language, minimum version, syntax requirements (e.g. Python >=3.11 for StrEnum), and existing Dockerfile info.
     """
+    from app_delivery_filter import IgnoreMatcher, NOISE_DIR_NAMES, classify_analysis_noise
+
     build_inputs = {delivery.relative(source, entry) for entry in (build_context or [])}
+    ignore_matcher = IgnoreMatcher.from_source(source, delivery.EXCLUDED)
     source_files: list[Path] = []
-    for p in sorted(source.rglob("*")):
-        if not p.is_file() or p.is_symlink():
-            continue
-        if build_inputs and p not in build_inputs and not build_inputs.intersection(p.parents):
-            continue
-        rel_parts = p.relative_to(source).parts
-        if any(part in delivery.EXCLUDED for part in rel_parts) or _is_non_runtime_source(p, rel_parts):
-            continue
-        source_files.append(p)
+    for parent, dirs, names in os.walk(source, followlinks=False):
+        rel_parent = Path(parent).relative_to(source).as_posix()
+        base = "" if rel_parent == "." else rel_parent
+        dirs[:] = sorted(
+            item for item in dirs
+            if item not in delivery.EXCLUDED
+            and not item.startswith(".")
+            and item.lower() not in NOISE_DIR_NAMES
+            and not (Path(parent) / item).is_symlink()
+            and (
+                bool(build_inputs)
+                or ignore_matcher.has_negations
+                or not ignore_matcher.is_ignored(f"{base}/{item}" if base else item, is_dir=True)
+            )
+        )
+        for fname in sorted(names):
+            if fname in delivery.EXCLUDED:
+                continue
+            p = Path(parent) / fname
+            if not p.is_file() or p.is_symlink():
+                continue
+            if build_inputs and p not in build_inputs and not build_inputs.intersection(p.parents):
+                continue
+            rel = p.relative_to(source)
+            rel_parts = rel.parts
+            if any(part in delivery.EXCLUDED for part in rel_parts) or _is_non_runtime_source(p, rel_parts):
+                continue
+            if not build_inputs:
+                reason, _ = classify_analysis_noise(rel.as_posix(), ignore_matcher)
+                if reason is not None:
+                    continue
+            source_files.append(p)
 
     # 1. Runtime & syntax inspection
     runtime_info = _scan_runtime_info(source, source_files)
