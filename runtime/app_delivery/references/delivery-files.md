@@ -1,6 +1,6 @@
 # 部署交付文件
 
-通过 `opc_delivery_inspect` 的 `reference` 读取本文件。准备完整提案后调用 `opc_delivery_submit`。用 `opc_delivery_propose_file` 单独暂存改造文件，或按[大提案分段提交](#大提案分段提交)保存较长内容。需要用户决策时，把问题加入 `unresolved`，等待回复后复用本轮证据。
+通过 `opc_delivery_inspect` 的 `reference` 读取本文件。用 `opc_delivery_propose_file` 单独暂存改造文件，或按[大提案分段提交](#大提案分段提交)保存较长内容。需要用户决策时，把问题加入 `unresolved`，等待回复后复用本轮证据。
 
 ## 阅读范围
 
@@ -48,7 +48,7 @@
 
 ## 大提案分段提交
 
-小提案直接传结构化字段。配置、接口或正文较多时，先用 `opc_delivery_draft` 保存各段，最后调用 `opc_delivery_submit`，只传当前的 `draft_id`。工具保存后会回传字段及段号。
+小提案用 `opc_delivery_submit` 直接传结构化字段。配置、接口或正文较多时，用 `opc_delivery_draft` 保存各段，最后调用 `opc_delivery_submit_draft`，插件读取当前任务的草稿。工具保存后会回传字段及段号。
 
 1. 用 `section: proposal` 保存基础 JSON 对象。较大的配置和接口数组分别用 `contract.configs`、`contract.apis` 等字段及结构化 `items` 分批提交，插件按段合并数组。单个配置、接口对象或其他 JSON 值需要拆分时，用 `content` 传片段，拼接后应为完整的 JSON 值。技能正文 `skill_markdown`、改造文件 `file.<id>`、参考资料 `reference.<name>` 直接传原始文本。
 2. `part` 从 1 连续编号，最后一段传 `last: true`。每次尽量控制在 8 KiB 内。中断后用 `action: status` 查已保存字段和 `next_part`，从下一段继续。修正指定段时传 `replace: true`，要重写整个字段时先 `clear`。大文件分段保存后在 `changes` 引用相同的 `id`，省略 `content`。
