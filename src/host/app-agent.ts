@@ -10,7 +10,7 @@ import type {} from '@deepseek-ai/dsh-system-prompt'
 import { ReasoningEffortId, type ContextFormed, type LlmFailure } from '@deepseek-ai/dsh-llm'
 import { analysisQuestions, AppDelivery, type AppDocument, type DeliveryJob, fingerprint, worker } from './app-delivery.ts'
 import { deliveryDataStrategies, proposalParameters } from './app-proposal-schema.ts'
-import { ANALYSIS_TIMEOUT_MS, AnalysisBudget } from './analysis-budget.ts'
+import { ANALYSIS_TIMEOUT_MS, AnalysisBudget, scheduleAnalysisInject } from './analysis-budget.ts'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -513,7 +513,6 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
         } } },
         module: { type: 'string' },
         start: { type: 'number' },
-        include_ignored: { type: 'boolean' },
       }, output,
       async execute(args) {
         if (!inspectActions.includes(args.action)) throw new Error('当前部署任务不支持该读取操作')
@@ -817,18 +816,30 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
     }
     const turnOutcome: { failure?: LlmFailure; truncated?: boolean; stopped?: boolean } = {}
     const getTurnOutcome = () => ({ ...turnOutcome })
-    const stopObserving = ctx.on('session/event', (session, event) => {
-      if (session !== analysis.agent.session) return
-      if (event.type === 'step/end' && job.status === 'analyzing' && !assessment) {
-        const nudge = budget.onStep()
-        if (nudge) {
+    const injectNudge = (nudge: { summary: string; message: string }) => {
+      scheduleAnalysisInject(
+        () => !abort.aborted && job.status === 'analyzing' && !assessment,
+        () => {
           analysis.agent.inject({
             id: randomUUID() as never,
             role: 'user',
             source: { kind: 'opc-app-delivery', form: 'notice', summary: nudge.summary },
             content: [{ type: 'text', text: nudge.message }],
           })
-        }
+        },
+      )
+    }
+    const stopObserving = ctx.on('session/event', (session, event) => {
+      if (session !== analysis.agent.session) return
+      if (event.type === 'tool/call' && job.status === 'analyzing' && !assessment) {
+        const toolName = typeof (event.data as { name?: unknown })?.name === 'string' ? (event.data as { name: string }).name : ''
+        const nudge = budget.onUnexpectedToolCall(toolName)
+        if (nudge) injectNudge(nudge)
+        return
+      }
+      if (event.type === 'step/end' && job.status === 'analyzing' && !assessment) {
+        const nudge = budget.onStep()
+        if (nudge) injectNudge(nudge)
         return
       }
       if (event.type !== 'turn/end') return
