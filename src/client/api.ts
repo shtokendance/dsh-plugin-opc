@@ -166,6 +166,8 @@ export interface AppVersionItem {
 }
 
 export interface DeployedApp {
+  resource_recovery?: boolean
+  recoverable_databases?: string[]
   can_manage?: boolean
   id?: string
   name: string

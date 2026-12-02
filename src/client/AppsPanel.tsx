@@ -3977,14 +3977,16 @@ export function AppsPanel({
           app={detailApp}
           storageOverview={storageOverview}
           onClose={() => setDeleteModalOpen(false)}
-          onDeleted={({ name, backup }) => {
+          onDeleted={({ name, backup, recoveryWarnings }) => {
             setDeleteModalOpen(false)
             setDetailApp(null)
             setViewMode('list')
             setBannerNotice(
-              backup
-                ? `应用「${name}」已彻底删除，挂载卷归档已保留在「数据备份」中（30 天）。`
-                : `应用「${name}」已彻底删除。`
+              recoveryWarnings?.length
+                ? `${t("apps.delete.resourceRecoveryPending")}。 ${recoveryWarnings.join('；')}`
+                : backup
+                  ? `应用「${name}」已删除，挂载卷归档已保留在「数据备份」中（30 天）。`
+                  : `应用「${name}」已删除。`
             )
             void loadWorkspaceData(true)
           }}

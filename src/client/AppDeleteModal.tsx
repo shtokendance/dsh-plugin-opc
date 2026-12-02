@@ -9,7 +9,7 @@ import type {
 } from './api.ts'
 
 type DeleteStage = 'confirm' | 'exporting' | 'export_error' | 'download_gate' | 'deleting'
-type ExportMode = 'export_and_delete' | 'skip_export' | 'no_volumes'
+type ExportMode = 'export_and_delete' | 'no_volumes' | 'retain' | 'recycle'
 
 function parseJson<T>(raw: string | undefined | null, fallback: T): T {
   if (!raw || typeof raw !== 'string') return fallback
@@ -59,14 +59,17 @@ export function AppDeleteModal({
   app: DeployedApp
   storageOverview: AppStorageOverview | null
   onClose: () => void
-  onDeleted: (info: { slug: string; name: string; backup?: AppVolumeBackupItem | null }) => void
+  onDeleted: (info: { slug: string; name: string; backup?: AppVolumeBackupItem | null; recoveryWarnings?: string[] }) => void
 }) {
   const { t } = useI18n()
   const mounts = storageOverview?.mounts ?? app.storage_mounts ?? []
   const hasMounts = mounts.length > 0
+  const recoverySupported = app.resource_recovery === true && Boolean(app.id)
+  const databases = app.recoverable_databases ?? []
+  const [databaseAction, setDatabaseAction] = useState<'retain' | 'recycle'>('retain')
 
   const [stage, setStage] = useState<DeleteStage>('confirm')
-  const [exportMode, setExportMode] = useState<ExportMode>(hasMounts ? 'export_and_delete' : 'no_volumes')
+  const [exportMode, setExportMode] = useState<ExportMode>(hasMounts ? 'retain' : 'no_volumes')
   const [backup, setBackup] = useState<AppVolumeBackupItem | null>(null)
   const [exportError, setExportError] = useState('')
   const [downloading, setDownloading] = useState(false)
@@ -76,8 +79,9 @@ export function AppDeleteModal({
   const [deleteError, setDeleteError] = useState('')
 
   useEffect(() => {
-    setExportMode(hasMounts ? 'export_and_delete' : 'no_volumes')
-  }, [hasMounts])
+    setExportMode(hasMounts ? 'retain' : 'no_volumes')
+    setDatabaseAction('retain')
+  }, [app.id, hasMounts, recoverySupported])
 
   const runExport = async () => {
     if (!api.appCreateVolumeBackup) {
@@ -136,17 +140,21 @@ export function AppDeleteModal({
     setDeleteError('')
     setStage('deleting')
     try {
+      let recoveryWarnings: string[] | undefined
       if (api.appDeleteWithOptions) {
-        await api.appDeleteWithOptions(
+        const result = await api.appDeleteWithOptions(
           app.slug,
           JSON.stringify({
-            purgeVolumes: true,
+            appId: recoverySupported ? app.id : undefined,
+            databaseAction: recoverySupported ? databaseAction : undefined,
+            volumeAction: recoverySupported && hasMounts ? (exportMode === 'retain' ? 'retain' : 'recycle') : undefined,
             draftId: app.status === 'draft' ? app.id : undefined,
-            exportMode: hasMounts ? exportMode : 'no_volumes',
+            exportMode: hasMounts ? (exportMode === 'retain' || exportMode === 'recycle' ? undefined : exportMode) : 'no_volumes',
             backupId: exportMode === 'export_and_delete' ? backup?.id : undefined,
           }),
           contextId
         )
+        recoveryWarnings = parseJson<{ recovery_warnings?: string[] }>(result, {}).recovery_warnings
       } else {
         throw new Error('当前插件版本不支持应用删除接口')
       }
@@ -154,6 +162,7 @@ export function AppDeleteModal({
         slug: app.slug,
         name: app.name,
         backup: exportMode === 'export_and_delete' ? backup : null,
+        recoveryWarnings,
       })
     } catch (err) {
       setDeleteError(readErrorMessage(err, '删除应用失败'))
@@ -161,7 +170,7 @@ export function AppDeleteModal({
     }
   }
 
-  const unlocked = !hasMounts || exportMode === 'skip_export' || Boolean(downloadedPath || backup?.downloaded)
+  const unlocked = !hasMounts || exportMode !== 'export_and_delete' || Boolean(downloadedPath || backup?.downloaded)
   const slugMatched = confirmSlug.trim() === app.slug
   const canDelete = unlocked && slugMatched && stage === 'download_gate'
 
@@ -210,6 +219,21 @@ export function AppDeleteModal({
                 <span style={{ color: '#dc2626', fontSize: 12, fontWeight: 500 }}>{t("apps.delete.stopRemoveDomainUninstallSkill")}</span>
               </div>
 
+              {recoverySupported && databases.length > 0 && (
+                <fieldset className="oa-subcard">
+                  <legend>{t("apps.delete.databaseRecovery")}</legend>
+                  <div className="oa-mono">{databases.join(', ')}</div>
+                  <label className="oa-radio-card">
+                    <input type="radio" name="oa-database-action" checked={databaseAction === 'retain'} onChange={() => setDatabaseAction('retain')} />
+                    {t("apps.delete.retainDatabase")}
+                  </label>
+                  <label className="oa-radio-card">
+                    <input type="radio" name="oa-database-action" checked={databaseAction === 'recycle'} onChange={() => setDatabaseAction('recycle')} />
+                    {t("apps.delete.recycleDatabase")}
+                  </label>
+                </fieldset>
+              )}
+
               {hasMounts ? (
                 <>
                   <div className="oa-table-box">
@@ -229,6 +253,16 @@ export function AppDeleteModal({
                   </div>
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <label className="oa-radio-card">
+                      <input type="radio" name="oa-export-mode" checked={exportMode === 'retain'} onChange={() => setExportMode('retain')} />
+                      {t("apps.delete.retainVolumes")}
+                    </label>
+                    {recoverySupported && (
+                      <label className="oa-radio-card">
+                        <input type="radio" name="oa-export-mode" checked={exportMode === 'recycle'} onChange={() => setExportMode('recycle')} />
+                        {t("apps.delete.recycleVolumes")}
+                      </label>
+                    )}
                     <label
                       className={`oa-radio-card ${exportMode === 'export_and_delete' ? 'selected' : ''}`}
                       onClick={() => setExportMode('export_and_delete')}
@@ -241,7 +275,7 @@ export function AppDeleteModal({
                       />
                       <div style={{ flex: 1 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                          <strong style={{ color: '#0f172a' }}>{t("apps.delete.exportAndBackupVolumesBeforeDelete")}</strong>
+                          <strong style={{ color: '#0f172a' }}>{t(recoverySupported ? "apps.delete.exportAndRecycleVolumes" : "apps.delete.exportAndRetainVolumes")}</strong>
                           <span className="oa-pill oa-pill-accent">{t("common.recommended")}</span>
                         </div>
                         <div className="oa-hint" style={{ marginTop: 2 }}>
@@ -250,23 +284,7 @@ export function AppDeleteModal({
                       </div>
                     </label>
 
-                    <label
-                      className={`oa-radio-card danger ${exportMode === 'skip_export' ? 'selected' : ''}`}
-                      onClick={() => setExportMode('skip_export')}
-                    >
-                      <input
-                        type="radio"
-                        name="oa-export-mode"
-                        checked={exportMode === 'skip_export'}
-                        onChange={() => setExportMode('skip_export')}
-                      />
-                      <div style={{ flex: 1 }}>
-                        <strong style={{ color: '#dc2626' }}>{t("apps.delete.deleteWithoutExporting")}</strong>
-                        <div className="oa-hint" style={{ marginTop: 2 }}>
-                          {t("apps.delete.permanentlyPurgeAllFilesInServer")}
-                        </div>
-                      </div>
-                    </label>
+
                   </div>
                 </>
               ) : (
@@ -330,13 +348,6 @@ export function AppDeleteModal({
                 </div>
               )}
 
-              {exportMode === 'skip_export' && (
-                <div className="oa-alert oa-alert-danger">
-                  <AppIcon name="warning" size={16} />
-                  <div>{t("apps.delete.skippingExportAllFilesInServer")}</div>
-                </div>
-              )}
-
               {deleteError && (
                 <div className="oa-alert oa-alert-danger">
                   <AppIcon name="warning" size={16} />
@@ -366,7 +377,7 @@ export function AppDeleteModal({
             <div className="oa-subcard" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '18px 16px' }}>
               <AppIcon name="refresh" size={18} className="oa-spin" />
               <div>
-                <strong style={{ color: '#0f172a' }}>{t("apps.delete.stoppingServicePurgingVolumesAndRemoving")}</strong>
+                <strong style={{ color: '#0f172a' }}>{t("apps.delete.stoppingServiceAndProcessingResources")}</strong>
                 <div className="oa-hint" style={{ marginTop: 4 }}>{t("apps.delete.pleaseWait")}</div>
               </div>
             </div>
@@ -409,7 +420,7 @@ export function AppDeleteModal({
                   disabled={!canDelete}
                   onClick={() => void handleExecuteDelete()}
                 >
-                  {t("apps.delete.deletePermanently")}
+                  {t("apps.delete.confirmDeleteApp")}
                 </button>
               </>
             )}
