@@ -2312,6 +2312,47 @@ test('skill delivery bundles authored files, explicit mounts and the submitted s
   }
 })
 
+test('live delivery imports browser caches and only snapshots the selected build inputs', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'opc-live-scope-'))
+  try {
+    const source = join(home, 'source')
+    const root = join(home, 'job')
+    const url = 'http://test-app.apps.opc.test'
+    const originals = {
+      'main.py': 'def lookup():\n    return {"ok": True}\n',
+      '.gitignore': '/data/browser-profile/\n/.env\n',
+      '.env': 'APP_MODE=fixture\n',
+      'data/browser-profile/Cache/cache.db': 'chromium cache',
+      'data/browser-profile/Cache/cache.db-wal': '',
+      'data/.hidden/token.txt': 'hidden',
+      'data/seed.json': '{"records":[]}',
+    }
+    for (const [path, content] of Object.entries(originals)) {
+      await mkdir(dirname(join(source, path)), { recursive: true })
+      await writeFile(join(source, path), content)
+    }
+    await worker({ action: 'prepare', root, source, slug: 'test-app', url, live_directory: true })
+    const overview = await worker({ action: 'source_overview', root })
+    assert.deepEqual(overview.ignore_files, ['.gitignore'])
+    const base = proposal(url)
+    const plan = { ...base, delivery_format: 1, skill_markdown: '# 查询记录\n',
+      contract: { ...base.contract, storage_mounts: [], build_context: ['Dockerfile', 'main.py', 'data', '.env'],
+        build_exclude: ['data/browser-profile', '.env'],
+        configs: [{ key: 'APP_MODE', required: false, secret: false, default: '', source: { path: '.env', keys: ['APP_MODE'] } }],
+      } }
+    const result = await worker({ action: 'bundle', root, revision: 'r1', proposal: plan, sync_to_source: false })
+    const archive = join(root, 'r1', 'bundle', 'app.tar')
+    const { stdout } = await promisify(execFile)('python3', ['-c',
+      'import json, sys, tarfile\nwith tarfile.open(sys.argv[1]) as archive:\n    print(json.dumps(sorted(archive.getnames())))', archive])
+    assert.deepEqual(JSON.parse(stdout), ['Dockerfile', 'captain-definition', 'data/seed.json', 'main.py'])
+    assert.equal(result.original_config_values.APP_MODE, 'fixture')
+    await assert.rejects(readFile(join(root, 'r1', 'approved', 'source', 'data', 'browser-profile', 'Cache', 'cache.db')), { code: 'ENOENT' })
+    for (const [path, content] of Object.entries(originals)) assert.equal(await readFile(join(source, path), 'utf8'), content)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
 test('skill delivery reports malformed mounts and unresolved configuration references together', async () => {
   const home = await mkdtemp(join(tmpdir(), 'opc-declarations-'))
   try {

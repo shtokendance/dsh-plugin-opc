@@ -490,7 +490,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
       },
     }))
     register(defineTool({ name: 'opc_delivery_inspect',
-      description: '只读检查应用。source_overview 查看重点文件和可用的版本变更；inventory 分页读取完整源码清单；read 或 read_failed 传 path；read_current_proposal 读取已接受的方案，可传 contract.configs 等字段及 next_start。resources 读取平台资源；config_values 读取配置生效值；reference 传文件名，例如 contract.md；template 传 language 和 version。也可用 scan_routes_and_pages、inspect_local_storage、read_go_dependency 和 read_source_connection。' +
+      description: '只读检查应用。source_overview 查看重点文件、ignore_files 和可用的版本变更；inventory 分页读取完整源码清单；read 或 read_failed 传 path；read_current_proposal 读取已接受的方案，可传 contract.configs 等字段及 next_start。resources 读取平台资源；config_values 读取配置生效值；reference 传文件名，例如 contract.md；template 传 language 和 version。也可用 scan_routes_and_pages、inspect_local_storage、read_go_dependency 和 read_source_connection。' +
         (updating ? 'active_version 读取线上基线；version_file 传 path 读取该版本文件；database_schema 读取应用专属 PostgreSQL 的结构。' : ''),
       parameters: {
         action: { type: 'string', enum: inspectActions, required: true },

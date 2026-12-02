@@ -121,7 +121,7 @@ def _refresh_live_inventory(root: Path, source_dir: Path) -> None:
     inv = load_json_if_exists(inv_path, {})
     if not isinstance(inv, dict) or inv.get("source_type") != "live-directory":
         return
-    files, findings = d.inspect_source(source_dir)
+    files, findings = d.inspect_source(source_dir, live=True)
     inv["files"] = files
     inv["possible_secrets"] = findings
     d.save(inv_path, inv)
@@ -895,8 +895,16 @@ def apply_plan(root, proposal, target, *, repair=False, failed_revision="", fail
     d.require(not (proposal.get("unresolved") or proposal["contract"].get("unresolved")), "Resolve outstanding questions before preparation")
     pre_sync_diffs = compute_change_diffs(source_dir, proposal.get("changes", []), values_visible=proposal.get("delivery_format") == 1)
     sync_result = None
+    contract = proposal["contract"]
+    skill_delivery = proposal.get("delivery_format") == 1
+    sync_requested = bool(is_live and sync_to_source and revision and proposal.get("changes"))
     if is_live:
-        if sync_to_source and revision and proposal.get("changes"):
+        scope = {}
+        if skill_delivery:
+            directories = set()
+            scope = {"inputs": d.source_context_files(source_dir, contract, pending=(change["path"] for change in proposal["changes"]),
+                                                      directories=directories), "directories": directories}
+        elif sync_requested:
             sync_result = sync_changes_to_live_source(
                 root,
                 source_dir,
@@ -904,22 +912,10 @@ def apply_plan(root, proposal, target, *, repair=False, failed_revision="", fail
                 proposal.get("changes", []),
                 force_overwrite=force_overwrite,
             )
-            d.snapshot_directory(source_dir, target, original)
-        else:
-            d.snapshot_directory(source_dir, target, original)
-            seen = set()
-            for change in proposal.get("changes", []):
-                name = change["path"]
-                d.require(name not in seen, "Duplicate file change")
-                seen.add(name)
-                p = d.relative(target / "source", name)
-                executable = (p.exists() and p.stat().st_mode & 0o111) or change.get("executable") is True
-                d.require(isinstance(change.get("content"), str) and len(change["content"]) <= 2_000_000, "Invalid complete file content")
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(change["content"], encoding="utf-8")
-                p.chmod(0o700 if executable else 0o600)
+        d.snapshot_directory(source_dir, target, original, **scope)
     else:
         shutil.copytree(original, target)
+    if sync_result is None:
         seen = set()
         for change in proposal.get("changes", []):
             name = change["path"]
@@ -931,24 +927,25 @@ def apply_plan(root, proposal, target, *, repair=False, failed_revision="", fail
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(change["content"], encoding="utf-8")
             p.chmod(0o700 if executable else 0o600)
-    contract = proposal["contract"]
-    if proposal.get("delivery_format") == 1:
+    if skill_delivery:
         inputs = d.context_files(target, contract)
         validate_startup_files(target / "source", [], inputs)
         for change in proposal["changes"]:
             d.require(change["path"] in inputs, "交付文件未加入 build_context：" + change["path"])
     login = None
-    if proposal.get("delivery_format") != 1:
+    if not skill_delivery:
         login = resolve_account(target / "source", contract, admin_reply, previous_skill_markdown)
         apply_account(target, contract, login)
     d.save(target / "app-contract.json", contract)
     d.save(target / "review.json", {"kind": "ai-technical", "scope": "deployment-adaptation", "source": "DSH isolated preparation; deployment requires separate user confirmation", "approved_issue_ids": [c["id"] for c in proposal.get("changes", [])] or ["NO_SOURCE_CHANGES"], "unresolved": []})
     (target / "analysis.md").write_text(proposal["summary"], encoding="utf-8")
-    d.check_work(target, require_legacy_probe=proposal.get("delivery_format") != 1)
+    d.check_work(target, require_legacy_probe=not skill_delivery)
+    if skill_delivery and sync_requested:
+        sync_result = sync_changes_to_live_source(root, source_dir, revision, proposal["changes"], force_overwrite=force_overwrite)
     return proposal, discovery_report, transformation_report, login, sync_result, pre_sync_diffs
 
 
-def read_skill_credentials(source, contract):
+def read_skill_credentials(source, contract, *, original_source=None):
     sources = contract.get("credential_sources", {})
     d.require(isinstance(sources, dict), "credential_sources 必须是对象")
     credentials = {}
@@ -960,7 +957,8 @@ def read_skill_credentials(source, contract):
             d.require(not is_example_config_path(ref["path"]), "示例配置不能作为技能凭据来源")
             fields = {"path", "keys"} if "keys" in ref else {"path", "line", "name"}
             d.require(set(ref) == fields, "源码凭据引用只允许填写路径和字段位置")
-            value = original_account_field(source, ref)
+            location = original_source if original_source is not None and not d.relative(source, ref["path"]).is_file() else source
+            value = original_account_field(location, ref)
             d.require(bool(value), "源码凭据引用没有可用值")
             credentials[key] = value
         except FileNotFoundError:
@@ -972,14 +970,15 @@ def read_skill_credentials(source, contract):
     return credentials
 
 
-def extract_original_config_values(source: Path, configs: list[dict]) -> tuple[dict[str, str], list[str]]:
+def extract_original_config_values(source: Path, configs: list[dict], *, original_source=None) -> tuple[dict[str, str], list[str]]:
     values: dict[str, str] = {}
     has_original_keys: list[str] = []
     for cfg in configs:
         if isinstance(cfg, dict) and cfg.get("source"):
             try:
-                val = original_value(source, cfg["source"])
                 src_path = str(cfg["source"].get("path", ""))
+                location = original_source if original_source is not None and not d.relative(source, src_path).is_file() else source
+                val = original_value(location, cfg["source"])
                 if is_example_config_path(src_path):
                     if cfg.get("key") == "PORT":
                         continue
@@ -1284,15 +1283,22 @@ def main(body):
             r"(?:pom\.xml|build\.gradle(?:\.kts)?|Gemfile|go\.mod|Cargo\.toml|mix\.exs|"
             r"pyproject\.toml|requirements.*\.txt|.+\.(?:csproj|fsproj|sln))", Path(path).name, re.IGNORECASE)]
         result = {"file_count": len(paths), "roots": roots[:80], "root_count": len(roots),
-                  "entry_candidates": entries[:80], "entry_candidate_count": len(entries)}
+                  "entry_candidates": entries[:80], "entry_candidate_count": len(entries),
+                  "ignore_files": [path for path in paths if Path(path).name in {".gitignore", ".dockerignore"}][:80]}
         baseline_path = body.get("baseline_inventory")
         if baseline_path:
             old_files = d.load(Path(baseline_path))["files"]
-            old = {f["path"]: f["sha256"] for f in old_files}
-            current = {f["path"]: f["sha256"] for f in files}
-            changes = ([{"path": path, "state": "added" if path not in old else "modified"}
-                        for path, sha in current.items() if old.get(path) != sha] +
-                       [{"path": path, "state": "removed"} for path in old if path not in current])
+            old = {f["path"]: (f.get("sha256"), f["bytes"]) for f in old_files}
+            current = {f["path"]: (f.get("sha256"), f["bytes"]) for f in files}
+            changes = [{"path": path, "state": "removed"} for path in old if path not in current]
+            for path, (digest, size) in current.items():
+                previous = old.get(path)
+                if previous is None:
+                    changes.append({"path": path, "state": "added"})
+                elif previous[1] != size or (digest is not None and previous[0] is not None and previous[0] != digest):
+                    changes.append({"path": path, "state": "modified"})
+                elif digest is None or previous[0] is None:
+                    changes.append({"path": path, "state": "unverified"})
             entry_paths = set(entries)
             changes.sort(key=lambda change: (change["path"] not in entry_paths, change["path"]))
             start = max(1, int(body.get("start", 1)))
@@ -1540,8 +1546,10 @@ def main(body):
         dockerfile_path = dest / "approved/source/Dockerfile"
         dockerfile_content = dockerfile_path.read_text(encoding="utf-8", errors="replace") if dockerfile_path.is_file() else ""
         source_dir, is_live = resolve_source_dir(root)
-        orig_values, has_orig = extract_original_config_values(dest / "approved/source", (proposal.get("contract") or {}).get("configs", []))
-        skill_credentials = read_skill_credentials(dest / "approved/source", proposal["contract"]) if proposal.get("delivery_format") == 1 else {}
+        original_source = source_dir if is_live and proposal.get("delivery_format") == 1 else None
+        orig_values, has_orig = extract_original_config_values(dest / "approved/source", (proposal.get("contract") or {}).get("configs", []),
+                                                               original_source=original_source)
+        skill_credentials = read_skill_credentials(dest / "approved/source", proposal["contract"], original_source=original_source) if proposal.get("delivery_format") == 1 else {}
         source_integrity_detail = (
             f"已将 {len(source_sync['files'])} 个改造文件同步至本机源码目录，并基于定版快照打包"
             if source_sync and source_sync.get("synced")

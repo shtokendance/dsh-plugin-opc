@@ -9,6 +9,8 @@ description: 根据当前线上生效版本和新上传源码准备 OPC 应用�
 
 线上基线返回 `paged: true` 时，用 `active_version` 按需读取 `path`（例如 `configs` 或 `delivery.contract.apis`），将返回的 `next_start` 传为下一次的 `start`。
 
+按[交付范围](references/delivery-files.md#交付范围)读取本次源码的 `.gitignore`，重新核对更新包的 `build_context` 和 `build_exclude`。只沿用仍符合本次源码和构建方式的路径，由你处理目录取舍。
+
 ## 2. 只做本次更新需要的改造
 
 - 按[启动入口校验](references/delivery-files.md#启动入口校验)从 Dockerfile 追到实际出现在最终镜像中的启动文件。提交前由你修正能静态确认的问题。
