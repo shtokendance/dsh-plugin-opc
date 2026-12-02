@@ -1918,6 +1918,7 @@ export class AppDelivery {
       job.published = undefined
       job.restoredVersion = undefined
       job.requestId = randomUUID().replaceAll('-', '')
+      job.deploymentProgress = undefined
       job.confirmationToken = undefined
       job.assessment = undefined
       job.assessmentPending = undefined

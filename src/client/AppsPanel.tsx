@@ -505,11 +505,11 @@ function DeploymentLogs({ fetchLogs, live, buildOnly, onCopy, copied }: {
 }
 
 function inferStepForJob(job: AppDeliveryJob): WizardStep {
-  if (job.deploymentProgress && (job.requestId || job.published) &&
-      (job.deploymentProgress.phase !== 'submission_rejected' || job.status === 'ready')) return 4
   switch (job.status) {
     case 'ready':
-      return job.deploymentReviewPending ? 2 : 3
+      if (job.deploymentReviewPending) return 2
+      if (job.requestId && ['submission_rejected', 'blocked_previous'].includes(job.deploymentProgress?.phase ?? '')) return 4
+      return 3
     case 'building':
     case 'publishing':
     case 'verifying':
@@ -522,9 +522,11 @@ function inferStepForJob(job: AppDeliveryJob): WizardStep {
       if (job.failureStage === 'import') return 1
       if (job.failureStage === 'deployment' || job.failureStage === 'verification') return 4
       if (job.failureStage === 'analysis' || job.failureStage === 'preparation' || job.analysis_failure && !job.published) return 2
-      if (job.published) return 4
+      if (job.published || (job.requestId && job.deploymentProgress)) return 4
       if (job.proposal) return 2
       return 1
+    case 'cancelled':
+      return job.requestId && job.deploymentProgress?.phase === 'cancelled' ? 4 : 2
     case 'draft':
     case 'importing':
     case 'analyzing':

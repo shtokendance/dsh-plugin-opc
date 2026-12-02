@@ -415,6 +415,8 @@ test('analysis replies preserve the bound task and only a complete proposal is b
     )
     delivery.analyze = async (job, root, _feedback, signal, onSessionReady) => {
       jobRoot = root
+      job.requestId = 'previous-attempt'
+      job.deploymentProgress = { phase: 'failed', failure_kind: 'startup', retry_safe: true }
       await onSessionReady(analysisSessionId)
       const blocked = proposal(url)
       await delivery.submit(job, root, { ...blocked, contract: { ...blocked.contract, unresolved: [question] } }, signal)
@@ -450,6 +452,8 @@ test('analysis replies preserve the bound task and only a complete proposal is b
     assert.match(ready.feedbackHistory, /chat-test-secret/)
     assert.ok(ready.artifactHash)
     assert.equal(ready.deploymentReviewPending, true)
+    assert.notEqual(ready.requestId, 'previous-attempt')
+    assert.equal(ready.deploymentProgress, undefined)
     await delivery.saveConfigDraft(created.id, { artifactHash: ready.artifactHash, rows: [] }, expected)
     assert.equal((await delivery.getJob(created.id, expected)).deploymentReviewPending, false)
   } finally {
