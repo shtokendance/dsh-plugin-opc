@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -312,6 +312,46 @@ test('first deployment recovery uses the existing application identity without i
     assert.equal(saved.reservationId, undefined)
     assert.equal(saved.deliveryMode, 'initial')
     assert.deepEqual(calls, ['/failed-app'])
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('idle drafts stop blocking the session after one hour and are removed after four', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'opc-idle-delivery-'))
+  try {
+    const { delivery, expected } = deliveryFixture(undefined, [], home)
+    const { directory } = delivery.scope(expected)
+    const session = 'session-ad1d1fe6-86db-445d-84c2-a98f93a5c4eb'
+    const source = join(home, 'source')
+    await mkdir(source)
+    await writeFile(join(source, 'index.html'), '<h1>Keep the source</h1>')
+    delivery.platform = async () => ({ available: true, app_url: 'https://fixture.test' })
+    const put = async (id: string, hours: number, extra: Partial<DeliveryJob> = {}) => {
+      const root = join(directory, id)
+      await mkdir(root, { recursive: true })
+      const activityAt = Date.now() - hours * 3_600_000
+      await writeFile(join(root, 'job.json'), JSON.stringify({
+        id, name: 'Fixture', slug: 'old-app', session, analysisSessionId: session, status: 'draft', events: [],
+        activityAt, sourcePath: source, ...extra,
+      }))
+    }
+    const expired = '11111111-1111-4111-8111-111111111111'
+    const idle = '22222222-2222-4222-8222-222222222222'
+    const submitted = '33333333-3333-4333-8333-333333333333'
+    await put(expired, 5, { archivedRevision: "reviewed-draft" })
+    await put(idle, 2)
+    await put(submitted, 5, { requestId: 'submitted', analysisSessionId: undefined })
+    const input = { name: 'New', slug: 'new-app', source, keepCurrentSession: true }
+    const recent = '44444444-4444-4444-8444-444444444444'
+    await put(recent, 0.5)
+    await assert.rejects(delivery.create(input, session, expected), new RegExp(`SESSION_CONFLICT:${recent}:idle`))
+    const created = await delivery.create({ ...input, pauseSessionJobId: recent }, session, expected)
+    assert.equal((await delivery.getJob(recent, expected)).sessionPaused, true)
+    assert.equal(created.status, 'draft')
+    const remaining = await delivery.list(expected)
+    assert.deepEqual(remaining.map(job => job.id).sort(), [created.id, recent, idle, submitted].sort())
+    assert.equal(await readFile(join(source, 'index.html'), 'utf8'), '<h1>Keep the source</h1>')
   } finally {
     await rm(home, { recursive: true, force: true })
   }

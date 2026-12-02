@@ -52,9 +52,10 @@ async function waitFor<T>(read: () => T | Promise<T>, matches: (value: T) => boo
 test('continuing a stopped delivery in the same chat uses the newly selected model and resumes the job', async t => {
   await t.test('an existing conversation reused for delivery', () => verifyChatResume(true))
   await t.test('a dedicated deployment conversation', () => verifyChatResume(false))
+  await t.test('the Continue button in a dedicated conversation', () => verifyChatResume(false, true))
 })
 
-async function verifyChatResume(keepCurrentSession: boolean) {
+async function verifyChatResume(keepCurrentSession: boolean, viaButton = false) {
   const workDir = await mkdtemp(join(tmpdir(), 'opc-chat-resume-'))
   const contexts = new ContextStore()
   contexts.replace({ issuer: 'https://example.test', subject: 'alice', tenant: 'one', spaces: ['one'], generation: 1 })
@@ -104,7 +105,11 @@ async function verifyChatResume(keepCurrentSession: boolean) {
     assert.match(paused.error ?? '', /已停止 AI 分析/)
 
     agent.model.select({ provider: 'switched', model: 'second', reasoningEffort: ReasoningEffortId('high') })
-    followup('继续')
+    if (viaButton) {
+      await writeFile(jobPath, JSON.stringify({ ...await readSavedJob(), modelSelection: { provider: 'original', model: 'first' } }))
+      await delivery.startAnalysis(job.id, '', contextId, sessionId, { mode: 'resume' })
+    }
+    else followup('继续')
     await waitFor(() => adapter.requests.length, length => length === 2, 'continuing never reached the model')
     const resumed = await getJob()
     assert.equal(resumed.status, 'analyzing', 'the delivery panel still receives a paused job while the chat is running')
@@ -116,7 +121,7 @@ async function verifyChatResume(keepCurrentSession: boolean) {
     assert.equal(request.model, 'second')
     assert.equal(request.reasoningEffort, 'high')
     assert.ok(request.tools?.some(tool => tool.name === 'opc_delivery_inspect'))
-    assert.match((await readSavedJob()).feedbackHistory ?? '', /继续/)
+    if (!viaButton) assert.match((await readSavedJob()).feedbackHistory ?? '', /继续/)
     assert.equal(await readFile(draftPath, 'utf8'), draft)
 
     agent.cancel({ kind: 'user' })
