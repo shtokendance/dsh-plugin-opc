@@ -32,6 +32,13 @@
 - 已有可直接用于登录的源码凭据用 `credential_sources` 引用。键与技能登录方式里的引用名对应，值为真实配置字段 `{path,keys}` 或源码明文常量位置 `{path,line,name}`。打包器按引用取值存入本机凭据存储，只供技能调用使用。密码散列不能作为登录凭据。
 - `delivery.json` 记录 `format: 1, slug, base_version, summary, contract, files, effective_configs`。每个 `files` 项记录 `path, reason, sha256`，`effective_configs` 记录当前配置值及来源。插件绑定基线，打包器生成 `app.tar` 和 `skill.zip` 并校验散列。用户最终确认的生效配置和挂载归入同一部署版本。
 
+## 启动入口校验
+
+1. 从最终镜像的 `ENTRYPOINT` 和 `CMD` 追到实际复制或构建的文件，核对镜像内路径、`WORKDIR`、解释器、运行用户权限、目标架构、构建产物和必需依赖。
+2. 阅读实际交付的脚本。新增或改动脚本时，把完整脚本文本写入文件；直接执行的 Shell 脚本首字节是 `#!`，使用镜像内存在的解释器。使用无 BOM 的 UTF-8 和 LF。将脚本正文作为文本提交，JSON 数组只用于 Dockerfile 的命令声明。
+3. 对照应用实际加载的配置和制品，核对端口、必须存在的文件和可见的语法错误。只在受控容器验证启动；把未执行或无法静态确认的项目记录为待运行验证。
+4. 修复失败部署时，先读本次 `@deployment/logs` 和失败制品中的 Dockerfile、启动入口。先修日志指向的问题，再提交完整替换文件。平台连接或持久化异常交由平台处理，保留已确认的数据库、卷和凭据。
+
 ## 提交前核对
 
 1. 提交结构化提案的 `changes`、`contract`、`readiness` 和技能正文。修复时保留上一轮已确认的字段及暂存文件 ID。归档中的 `delivery.json.files` 只有摘要，提交文件变更时使用 `changes`。

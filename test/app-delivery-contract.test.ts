@@ -223,3 +223,52 @@ test('AI resource bindings are checked before Step 3 and carried into its config
     await rm(workspace, { recursive: true, force: true })
   }
 })
+
+test('rejects malformed startup scripts before review and accepts the corrected delivery', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'opc-boot-file-'))
+  try {
+    const source = join(workspace, 'source')
+    const root = join(workspace, 'job')
+    const url = 'https://fixture.example.test'
+    await mkdir(source)
+    const dockerfile = 'FROM alpine\nWORKDIR /app\nCOPY --chmod=755 start.sh ./start.sh\nENTRYPOINT ["/app/start.sh"]\n'
+    await writeFile(join(source, 'Dockerfile'), dockerfile)
+    await writeFile(join(source, 'start.sh'), JSON.stringify(['#!/bin/sh', 'exec httpd -f']))
+    await worker({ action: 'prepare', root, source, slug: 'fixture', url })
+    const proposal = {
+      summary: '检查启动入口', delivery_format: 1, config_format: 1, verification_format: 1,
+      skill_markdown: '# 使用方式\n\n访问应用。\n', changes: [],
+      contract: {
+        schema_version: 1, slug: 'fixture', base_url: url, name: 'Fixture', description: 'Fixture application',
+        runtime: { language: 'html', version: '5', port: 80 }, build_context: ['Dockerfile', 'start.sh'],
+        configs: [], resources: [], storage_mounts: [], apis: [], pages: [],
+      },
+    }
+    const validate = (changes: AppDocument[]) => worker({ action: 'validate', root, proposal: { ...proposal, changes } })
+    const script = (content: string) => ({ id: 'script', path: 'start.sh', reason: '修复启动格式', content, executable: true })
+    await assert.rejects(validate([]), /start\.sh.*JSON/)
+    await assert.rejects(validate([script('#!/bin/sh\r\nexec httpd -f\r\n')]), /start\.sh.*CRLF/)
+    await assert.rejects(validate([script('exec httpd -f\n')]), /start\.sh.*#!/)
+    if (process.platform !== 'win32') await assert.rejects(validate([script('#!/bin/sh\nif true; then\n')]), /start\.sh.*语法/)
+    assert.equal((await validate([script('#!/bin/sh\nexec httpd -f\n')])).valid, true)
+    const editDockerfile = (content: string) => ({ id: 'docker', path: 'Dockerfile', reason: '验证容器入口', content })
+    const plainCopy = dockerfile.replace('--chmod=755 ', '')
+    const plainScript = { ...script('#!/bin/sh\nexec httpd -f\n'), executable: false }
+    const missing = plainCopy.replace('COPY start.sh', 'COPY missing.sh')
+    await assert.rejects(validate([editDockerfile(missing)]), /missing\.sh.*不存在/)
+    await assert.rejects(validate([editDockerfile(plainCopy), plainScript]), /start\.sh.*执行权限/)
+    const chmodInDocker = plainCopy.replace('ENTRYPOINT', 'RUN chmod +x /app/start.sh\nENTRYPOINT')
+    assert.equal((await validate([editDockerfile(chmodInDocker), plainScript])).valid, true)
+    const wrapped = dockerfile.replace('["/app/start.sh"]', '["/bin/sh", "-c", "exec /app/start.sh"]')
+    await assert.rejects(validate([editDockerfile(wrapped)]), /start\.sh.*JSON/)
+    const extensionless = dockerfile.replace('./start.sh', './startup').replace('["/app/start.sh"]', '["/bin/sh", "./startup"]')
+    await assert.rejects(validate([editDockerfile(extensionless), script(JSON.stringify(['exec httpd -f']))]), /start\.sh.*JSON/)
+
+    const viaShell = { id: 'docker', path: 'Dockerfile', reason: '通过明确的解释器运行',
+      content: dockerfile.replace('["/app/start.sh"]', '["/bin/sh", "./start.sh"]') }
+    assert.equal((await validate([viaShell, script('exec httpd -f\n')])).valid, true)
+    await assert.rejects(validate([viaShell, script(JSON.stringify(['#!/bin/sh', 'exec httpd -f']))]), /start\.sh.*JSON/)
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+})

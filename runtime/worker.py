@@ -38,6 +38,7 @@ from app_delivery_migration import (
 )
 from app_delivery_repair import check_archive_syntax, read_archive_file
 from app_delivery_sources import dependency_path
+from app_delivery_startup import validate_startup_files
 
 
 def _fingerprint(value) -> str:
@@ -709,6 +710,7 @@ def resolve_and_enrich_proposal(
             for entry in contract["build_context"]
         ]
     if not (proposal.get("unresolved") or (isinstance(contract, dict) and contract.get("unresolved"))):
+        validate_startup_files(source, resolved_changes)
         runtime = contract.get("runtime") if isinstance(contract, dict) else None
         runtime_port = runtime.get("port") if isinstance(runtime, dict) else None
         if type(runtime_port) is not int or not (1 <= runtime_port <= 65535):
@@ -932,6 +934,7 @@ def apply_plan(root, proposal, target, *, repair=False, failed_revision="", fail
     contract = proposal["contract"]
     if proposal.get("delivery_format") == 1:
         inputs = d.context_files(target, contract)
+        validate_startup_files(target / "source", [], inputs)
         for change in proposal["changes"]:
             d.require(change["path"] in inputs, "交付文件未加入 build_context：" + change["path"])
     login = None
