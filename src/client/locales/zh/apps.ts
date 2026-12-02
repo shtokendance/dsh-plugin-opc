@@ -511,6 +511,7 @@ export const apps = {
   "apps.archivedDockerfile": "已归档 Dockerfile",
   "apps.back": "返回列表",
   "apps.readOnly": "共享只读",
+  "apps.redeploy": "重新部署",
   "apps.deployNewVersion": "发布新版本",
   "apps.deleteApp": "删除应用",
   "apps.healthCheckFailed": "健康检查未通过",

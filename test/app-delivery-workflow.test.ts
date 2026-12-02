@@ -284,3 +284,35 @@ test('editing a modern app cannot invoke the legacy configuration mutation', asy
   }
   await assert.rejects(delivery.updateConfig('example-app', { app_config: [] }, expected), /AI 分析配置变更/)
 })
+
+test('first deployment recovery uses the existing application identity without its reservation token', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'opc-first-release-retry-'))
+  try {
+    const source = join(home, 'source')
+    await mkdir(source)
+    await writeFile(join(source, 'index.html'), '<h1>Retry</h1>')
+    const contexts = new ContextStore()
+    contexts.replace({ issuer: 'https://example.test', subject: 'admin', tenant: 'one', spaces: ['one'], generation: 1 })
+    const expected = contexts.applicationContextId!
+    const core = Object.assign(new EventEmitter(), {
+      auth: { contexts, http: { base: new URL('https://platform.test') } },
+    }) as unknown as OpcCore
+    const delivery = new AppDelivery(core, join(home, 'delivery'), { async read() { return {} }, async write() {} }, {})
+    const appId = 'd361515b-451e-4f37-834c-e61b59e7d946'
+    const calls: string[] = []
+    delivery.platform = async path => {
+      calls.push(path)
+      if (path === '/failed-app') return { id: appId, slug: 'failed-app', name: 'Failed App',
+        can_manage: true, current_version: 0, status: 'failed', app_url: 'http://failed-app.apps.opc.intra' }
+      throw new Error('Unexpected platform call: ' + path)
+    }
+    const job = await delivery.create({ name: 'Failed App', slug: 'failed-app', source, upgrade: true }, 'session', expected)
+    const { job: saved } = await delivery.open(delivery.scope(expected).directory, job.id)
+    assert.equal(saved.retryAppId, appId)
+    assert.equal(saved.reservationId, undefined)
+    assert.equal(saved.deliveryMode, 'initial')
+    assert.deepEqual(calls, ['/failed-app'])
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})

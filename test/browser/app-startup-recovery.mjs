@@ -11,7 +11,7 @@ test('a failed startup opens the archived error and starts AI repair for that ex
       import { createRoot } from 'react-dom/client'
       import { AppsPanel } from './src/client/AppsPanel.tsx'
       const cause = '容器启动入口 /app/start.sh 无法执行，请检查脚本格式'
-      const app = { slug: 'fixture-app', name: '故障应用', status: 'failed', current_version: 0, can_manage: true, app_url: 'https://fixture.example.test' }
+      const app = { slug: 'fixture-app', name: '故障应用', status: 'failed', current_version: 0, can_manage: true, can_delete: false, app_url: 'https://fixture.example.test' }
       const job = { id: 'failed-job', slug: app.slug, name: app.name, status: 'failed', published: true, archivedRevision: 'revision', requestId: 'failed-request', url: app.app_url,
         error: cause, events: [], deploymentProgress: { phase: 'failed', retry_safe: true, failure_kind: 'startup' } }
       const json = JSON.stringify
@@ -20,6 +20,7 @@ test('a failed startup opens the archived error and starts AI repair for that ex
         appCatalog: async () => json({ apps: [app] }),
         appList: async () => json([job]),
         appResources: async () => '{}',
+        appDeleteWithOptions: async () => { throw new Error('administrator cannot delete') },
         appModels: async () => '[]',
         appDetails: async () => json(app),
         appVersions: async () => '{"versions":[]}',
@@ -47,6 +48,8 @@ test('a failed startup opens the archived error and starts AI repair for that ex
   await page.addScriptTag({ content: bundle.outputFiles[0].text })
   await page.locator('article').filter({ hasText: '故障应用' }).locator('.oa-app-card-detail').click()
   await page.locator('pre').filter({ hasText: 'exec format error' }).waitFor()
+  await page.getByRole('button', { name: '重新部署', exact: true }).waitFor()
+  assert.equal(await page.getByRole('button', { name: '删除应用', exact: true }).count(), 0)
   await page.getByRole('button', { name: '重新检测状态', exact: true }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByText(/无法执行，请检查脚本格式/).waitFor()
