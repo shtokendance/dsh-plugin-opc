@@ -110,6 +110,7 @@ test('AppDelivery volume backup creation, download, listing, deletion, and app d
     blockDelete = false
     const deleted = await delivery.deleteApp('audit-app', { purgeVolumes: true, exportMode: 'export_and_delete', backupId: 'bk-1' }, expected)
     assert.equal(deleted.slug, 'audit-app')
+    await delivery.deleteApp('audit-app', { appId: 'app-123', databaseAction: 'recycle', volumeAction: 'recycle' }, expected)
 
     const list = await delivery.listVolumeBackups(expected)
     assert.equal(list.backups.length, 1)
@@ -117,6 +118,12 @@ test('AppDelivery volume backup creation, download, listing, deletion, and app d
     const delBk = await delivery.deleteVolumeBackup('bk-1', expected)
     assert.equal(delBk.deleted, true)
     assert.ok(calls.includes('DELETE /integration/v1/apps/audit-app?purge_volumes=true&export_mode=export_and_delete&backup_id=bk-1'))
+    assert.ok(calls.some(call => {
+      const url = new URL(call.replace(/^DELETE /, ''), baseUrl)
+      return call.startsWith('DELETE ') && url.pathname.endsWith('/audit-app') &&
+        url.searchParams.get('app_id') === 'app-123' && url.searchParams.get('database_action') === 'recycle' &&
+        url.searchParams.get('volume_action') === 'recycle' && !url.searchParams.has('purge_volumes')
+    }))
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()))
     await rm(home, { recursive: true, force: true })

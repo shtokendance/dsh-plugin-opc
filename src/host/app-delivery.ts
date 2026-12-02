@@ -2769,7 +2769,7 @@ export class AppDelivery {
     if (!cleanId) throw new Error('无效备份 ID')
     return this.platform(`/backups/${encodeURIComponent(cleanId)}`, expected, { method: 'DELETE' })
   }
-  async deleteApp(slug: string, optionsOrPurge: boolean | { purgeVolumes?: boolean; exportMode?: string; backupId?: string; draftId?: string }, expected: string) {
+  async deleteApp(slug: string, optionsOrPurge: boolean | { purgeVolumes?: boolean; exportMode?: string; backupId?: string; draftId?: string; appId?: string; databaseAction?: "retain" | "recycle"; volumeAction?: "retain" | "recycle" }, expected: string) {
     if (!/^[a-z][a-z0-9-]{2,39}$/.test(slug)) throw new Error('无效应用标识')
     const opts = typeof optionsOrPurge === 'boolean'
       ? { purgeVolumes: optionsOrPurge }
@@ -2779,6 +2779,9 @@ export class AppDelivery {
     if (opts.exportMode) query.export_mode = opts.exportMode
     if (opts.backupId) query.backup_id = opts.backupId
     if (opts.draftId) query.draft_id = opts.draftId
+    if (opts.appId) query.app_id = opts.appId
+    if (opts.databaseAction) query.database_action = opts.databaseAction
+    if (opts.volumeAction) query.volume_action = opts.volumeAction
     const result = await this.platform(`/${slug}`, expected, {
       method: 'DELETE',
       query: Object.keys(query).length ? query : undefined,
