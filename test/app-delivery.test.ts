@@ -42,6 +42,10 @@ test('large proposals resume from saved parts, preserve content and generate dep
     const base = proposal(url)
     const { contract, changes, ...rest } = base
     const call = (action: string, args = {}) => worker({ action, root, draft_revision: 2, ...args })
+    await assert.rejects(call('assemble_current_proposal'), /没有已保存的提案草稿/)
+    const overview = await call('source_overview')
+    assert.deepEqual(overview.roots, ['main.py'])
+    assert.equal(overview.changes, undefined)
     const stage = (section: string, part: number, content: string, last: boolean, extra = {}) =>
       call('stage_proposal', { section, part, content, last, ...extra })
     const header = await stage('proposal', 1, JSON.stringify({ ...rest, changes: [{ ...changes[0], id: 'docker', content: undefined }],
@@ -74,7 +78,8 @@ test('large proposals resume from saved parts, preserve content and generate dep
     await assert.rejects(call('assemble_proposal', { draft_id: 'invalid' }), /草稿编号/)
     await assert.rejects(stage('contract.__proto__', 1, '{}', true), /分段字段/)
     await assert.rejects(stage('summary', 1, '超'.repeat(5000), true), /单段/)
-    const assembled = await call('assemble_proposal', { draft_id: next.draft_id })
+    const assembled = await call('assemble_current_proposal')
+    assert.equal(next.draft_id, header.draft_id)
     assert.equal(assembled.contract.configuration_review.summary.length, 1_080_000)
     assert.deepEqual(assembled.contract.apis, contract.apis)
     assert.equal(assembled.changes[0].content, changes[0].content)
@@ -286,9 +291,16 @@ test('deployment agent scopes instructions and tools by mode and reads confirmed
         await assert.rejects(submit.execute({ ...withoutDecision, changes: [] }), /readiness/)
         if (updating) {
           const draft = tools.get('opc_delivery_draft')
-          const stored = JSON.parse(await draft.execute({ action: 'save', section: 'proposal', part: 1,
-            content: JSON.stringify({ ...candidate(options[0]), changes: [] }), last: true }))
-          await submit.execute({ draft_id: stored.draft_id })
+          const submitDraft = tools.get('opc_delivery_submit_draft')
+          const valid = candidate(options[0])
+          const { apis, pages, ...contract } = valid.contract
+          await draft.execute({ action: 'save', section: 'proposal', part: 1,
+            content: JSON.stringify({ ...valid, contract, changes: [] }), last: true })
+          await assert.rejects(submitDraft.execute({}), /contract\.apis.*contract\.pages/)
+          await draft.execute({ action: 'save', section: 'skill_markdown', part: 1, content: '# 测试技能\n', last: true })
+          await draft.execute({ action: 'save', section: 'contract.apis', part: 1, items: apis, last: true })
+          await draft.execute({ action: 'save', section: 'contract.pages', part: 1, items: pages, last: true })
+          await submitDraft.execute({})
         } else {
           await submit.execute({ ...candidate(options[0]), changes: [] })
         }

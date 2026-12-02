@@ -26,6 +26,9 @@ def proposal_draft(root, action, body):
         return draft_status(data)
     if action == "assemble_proposal":
         return assemble_proposal(data, body.get("draft_id"))
+    if action == "assemble_current_proposal":
+        d.require(data, "本轮没有已保存的提案草稿，请先暂存提案")
+        return assemble_proposal(data, data["id"])
     section = body.get("section")
     d.require(isinstance(section, str) and (
         section in PROPOSAL_FIELDS or CONTRACT_SECTION.fullmatch(section) or TEXT_SECTION.fullmatch(section)
@@ -94,9 +97,11 @@ def draft_status(data, section=None):
 def assemble_proposal(data, draft_id):
     d.require(data and data["id"] == draft_id, "提案草稿编号无效，请查询本轮草稿")
     d.require(data["sections"], "提案草稿没有已保存的内容")
+    unfinished = [f"{name}（第 {len(field['parts']) + 1} 段）"
+                  for name, field in sorted(data["sections"].items()) if not field["complete"]]
+    d.require(not unfinished, "以下草稿字段尚未保存完整：" + "、".join(unfinished))
     values = {}
     for section, field in data["sections"].items():
-        d.require(field["complete"], f"草稿 {section} 未保存完整，请继续提交第 {len(field['parts']) + 1} 段")
         if field.get("array"):
             values[section] = [item for part in field["parts"] for item in json.loads(part)]
             continue

@@ -437,7 +437,7 @@ export function AppDeliveryReview({
   const visibleEvents = events.filter(event => !isTechnicalEvent(event))
   const technicalEvents = events.filter(isTechnicalEvent)
   const recovering = running && job?.status !== 'preparing' && Boolean(job?.analysis_failure)
-  const isConnectionError = /timed out|超时|connection reset|连接中断/i.test(activeError)
+  const isConnectionError = /timed out|AI 服务请求超时|connection reset|连接中断/i.test(activeError)
 
   const chatScrollRef = useRef<HTMLDivElement>(null)
   const eventsScrollRef = useRef<HTMLDivElement>(null)
