@@ -2005,8 +2005,6 @@ export function AppsPanel({
   const linkedListJob = linkedJob && (wizardJob?.id === linkedJob.id
     ? wizardJob
     : jobs.find(job => job.id === linkedJob.id) ?? linkedJob)
-  const linkedHistory = jobs.filter(job => job.id !== linkedListJob?.id && job.analysisSessionId === sessionId && isHistoricalJob(job, knownApps) && showRecentTask(job, bannerNow))
-  if (linkedListJob && isHistoricalJob(linkedListJob, knownApps) && showRecentTask(linkedListJob, bannerNow)) linkedHistory.unshift(linkedListJob)
 
   const resumableJob = useMemo(() => {
     const candidate = jobs.find(job => job.id !== linkedJob?.id && showTaskBanner(job, knownApps) && showRecentTask(job, bannerNow))
@@ -2081,18 +2079,6 @@ export function AppsPanel({
           </button>
         </div>
       )}
-
-      {linkedHistory.map(job => (
-        <div className="oa-draft-banner" key={job.id}>
-          <div><strong>{job.name}</strong> · {job.status === 'verified' ? t("apps.deliveryCompleted") : t("apps.historicalDelivery")}</div>
-          <div>
-            {apps.some(app => app.slug === job.slug) && (
-              <button type="button" className="oa-btn oa-btn-sm" onClick={() => void openAppDetail(job.slug)}>{t("apps.viewDeployedApp")}</button>
-            )}
-            <button type="button" className="oa-btn oa-btn-sm" onClick={() => setHistoryJob(job)}>{t("apps.viewDeliveryHistory")}</button>
-          </div>
-        </div>
-      ))}
 
       {resumableJob && resumableJob.id !== linkedJob?.id && (() => {
         const tone = jobStatusTone(resumableJob.status, resumableJob.userDisabled)
