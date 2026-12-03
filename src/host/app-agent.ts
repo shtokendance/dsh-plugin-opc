@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
@@ -10,7 +10,14 @@ import type {} from '@deepseek-ai/dsh-system-prompt'
 import { ReasoningEffortId, type ContextFormed, type LlmFailure } from '@deepseek-ai/dsh-llm'
 import { analysisQuestions, AppDelivery, type AppDocument, type DeliveryJob, fingerprint, worker } from './app-delivery.ts'
 import { deliveryDataStrategies, proposalParameters } from './app-proposal-schema.ts'
-import { ANALYSIS_TIMEOUT_MS, AnalysisBudget, createDeliveryToolGuard, scheduleAnalysisInject } from './analysis-budget.ts'
+import {
+  ANALYSIS_TIMEOUT_MS,
+  AnalysisBudget,
+  createDeliveryToolGuard,
+  hasUsableSessionCwd,
+  resolvePersistentSessionCwd,
+  scheduleAnalysisInject,
+} from './analysis-budget.ts'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -184,11 +191,24 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
   ) => {
     if (live.handle) return live.handle
     live.opening ??= (async () => {
+      const setup = (child: Context) => { setupSession(child, job, live) }
+      const sessionCwd = resolvePersistentSessionCwd(root)
+      if (sessionCwd) mkdirSync(sessionCwd, { recursive: true })
+      const createFresh = () => {
+        job.keepCurrentSession = false
+        return ctx.agents.create({
+          ...options,
+          setup,
+          sessionId: randomUUID() as never,
+          ...(sessionCwd ? { meta: { cwd: sessionCwd } } : {}),
+        })
+      }
       const sessionId = job.analysisSessionId as never
       const existing = sessionId ? ctx.agents.get(sessionId) : undefined
       if (job.keepCurrentSession) {
         delivery.validateSessionReuse?.(String(sessionId))
         if (!existing) throw new Error('当前会话不可用，请打开原会话后继续交付')
+        if (!hasUsableSessionCwd(existing)) return createFresh()
         const previous = existing.model.current() ?? existing.session.requestHeader()?.config
         const next = options.agentOptions
         if (!previous && next?.provider && next.model) throw new Error('请先设置当前会话的 AI 模型，再继续交付')
@@ -218,7 +238,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
           }
         } }
       }
-      if (existing) {
+      if (existing && hasUsableSessionCwd(existing)) {
         const dispose = setupSession(existing.ctx, job, live)
         try {
           if (options.agentOptions?.provider && options.agentOptions.model) {
@@ -231,10 +251,17 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
           throw error
         }
       }
-      const setup = (child: Context) => { setupSession(child, job, live) }
-      return sessionId
-        ? ctx.agents.resume({ ...options, setup, resumeSessionId: sessionId })
-        : ctx.agents.create({ ...options, setup, sessionId: randomUUID() as never, meta: { cwd: root } })
+      if (sessionId) {
+        try {
+          const resumed = await ctx.agents.resume({ ...options, setup, resumeSessionId: sessionId })
+          if (hasUsableSessionCwd(resumed.agent)) return resumed
+          await resumed.dispose().catch(() => {})
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          if (!/working-directory|directory does not exist|ENOENT/i.test(message)) throw error
+        }
+      }
+      return createFresh()
     })()
     const opening = live.opening
     try {

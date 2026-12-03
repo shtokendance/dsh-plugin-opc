@@ -317,7 +317,7 @@ test('first deployment recovery uses the existing application identity without i
   }
 })
 
-test('idle drafts stop blocking the session after one hour and are removed after four', async () => {
+test('idle drafts stop blocking the session after one hour and are removed after seven days', async () => {
   const home = await mkdtemp(join(tmpdir(), 'opc-idle-delivery-'))
   try {
     const { delivery, expected } = deliveryFixture(undefined, [], home)
@@ -339,9 +339,9 @@ test('idle drafts stop blocking the session after one hour and are removed after
     const expired = '11111111-1111-4111-8111-111111111111'
     const idle = '22222222-2222-4222-8222-222222222222'
     const submitted = '33333333-3333-4333-8333-333333333333'
-    await put(expired, 5, { archivedRevision: "reviewed-draft" })
-    await put(idle, 2)
-    await put(submitted, 5, { requestId: 'submitted', analysisSessionId: undefined })
+    await put(expired, 7 * 24 + 1, { archivedRevision: "reviewed-draft" })
+    await put(idle, 24)
+    await put(submitted, 7 * 24 + 1, { requestId: 'submitted', analysisSessionId: undefined })
     const input = { name: 'New', slug: 'new-app', source, keepCurrentSession: true }
     const recent = '44444444-4444-4444-8444-444444444444'
     await put(recent, 0.5)

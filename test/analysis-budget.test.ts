@@ -12,8 +12,12 @@ import {
   ANALYSIS_URGENT_NUDGE_STEPS,
   AnalysisBudget,
   createDeliveryToolGuard,
+  hasUsableSessionCwd,
+  resolvePersistentSessionCwd,
   scheduleAnalysisInject,
 } from '../src/host/analysis-budget.ts'
+import { DELIVERY_DRAFT_RETENTION_MS } from '../src/delivery-conversation.ts'
+import { buildDetailRepairFeedback } from '../src/client/detail-repair.ts'
 
 test('AnalysisBudget triggers soft and urgent convergence nudges at step and time thresholds', () => {
   const start = 1_000_000
@@ -175,4 +179,29 @@ test('app-agent registers tools.guard only on scoped session child context', () 
   const src = readFileSync(fileURLToPath(new URL('../src/host/app-agent.ts', import.meta.url)), 'utf8')
   assert.equal(src.includes('child.tools.guard'), true)
   assert.equal(src.includes('ctx.tools.guard'), false)
+})
+
+test('DELIVERY_DRAFT_RETENTION_MS retains local drafts for 7 days', () => {
+  assert.equal(DELIVERY_DRAFT_RETENTION_MS, 7 * 24 * 3_600_000)
+})
+
+test('hasUsableSessionCwd and resolvePersistentSessionCwd prevent missing working-directory errors', () => {
+  assert.equal(hasUsableSessionCwd(undefined, () => false), true)
+  assert.equal(hasUsableSessionCwd({ session: { header: {} } }, () => false), true)
+  assert.equal(hasUsableSessionCwd({ session: { header: { cwd: '/missing/job-dir' } } }, () => false), false)
+  assert.equal(hasUsableSessionCwd({ session: { header: { cwd: '/existing/dir' } } }, p => p === '/existing/dir'), true)
+  assert.equal(resolvePersistentSessionCwd('/home/.workopc/opc/apps/scope1/job-uuid'), '/home/.workopc/opc/apps/scope1')
+  assert.equal(resolvePersistentSessionCwd(undefined), undefined)
+})
+
+test('buildDetailRepairFeedback includes failure summary and runtime/build log excerpts', () => {
+  const feedback = buildDetailRepairFeedback({
+    failure: 'BeanCreationException: Error creating bean',
+    runtimeLog: 'line-a\n' + 'x'.repeat(3500) + '\nTAIL_RUNTIME_ERR',
+    buildLog: 'step 1\nBUILD_ERR_LINE',
+  })
+  assert.match(feedback, /BeanCreationException/)
+  assert.match(feedback, /TAIL_RUNTIME_ERR/)
+  assert.match(feedback, /BUILD_ERR_LINE/)
+  assert.match(feedback, /定位根因/)
 })
