@@ -13,7 +13,9 @@ import type {
   DeployedApp,
   OpcApi,
   ResourceSummary,
+  SourceDriftReport,
 } from './api.ts'
+import { SourceDriftModal } from './SourceDriftModal.tsx'
 import { AppDeleteModal } from './AppDeleteModal.tsx'
 import { AppDeliveryArtifacts } from './AppDeliveryArtifacts.tsx'
 import { DeletedAppBackupsView } from './DeletedAppBackupsView.tsx'
@@ -1554,8 +1556,17 @@ export function AppsPanel({
     }
   }
 
-  const handleLaunchRepair = async (job = wizardJob) => {
-    if (!job || !canRepairDeployment(job) || wizardBusy) return
+  const [repairDriftModal, setRepairDriftModal] = useState<{
+    job: AppDeliveryJob
+    feedback: string
+    drift: SourceDriftReport
+  } | null>(null)
+
+  const launchRepairWithStrategy = async (
+    job: AppDeliveryJob,
+    feedback: string,
+    sourceSyncStrategy?: 'refresh' | 'snapshot_only',
+  ) => {
     const navigate = beginAnalysisNavigation()
     setWizardBusy(true)
     setWizardError(null)
@@ -1564,16 +1575,20 @@ export function AppsPanel({
       await resumeWizardJob(job, 4, true)
     }
     try {
-      const reason = job.error || job.verification?.detail || '应用部署或验收失败。'
-      const evidence = isBuildTimeout(job.deploymentProgress, job.error)
-        ? '本次镜像构建超过平台等待上限。核对构建耗时步骤、依赖下载、缓存与包源。'
-        : '核对失败日志、实际交付的 Dockerfile、启动入口、依赖和镜像内路径。'
-      const feedback = `${reason}\n先读取本次部署日志（@deployment/logs）和失败制品。${evidence}只修改有证据的问题，保留已确认的数据库、挂载和凭据。提交修正方案后等待用户核对发布。`
-      const raw = api.appAnalyzeWithMode
-        ? await api.appAnalyzeWithMode(job.id, feedback, sessionId, 'repair', contextId)
-        : await api.appAnalyze(job.id, feedback, sessionId, contextId)
+      const raw = sourceSyncStrategy && api.appAnalyzeWithOptions
+        ? await api.appAnalyzeWithOptions(
+            job.id,
+            feedback,
+            sessionId,
+            JSON.stringify({ mode: 'repair', sourceSyncStrategy }),
+            contextId,
+          )
+        : api.appAnalyzeWithMode
+          ? await api.appAnalyzeWithMode(job.id, feedback, sessionId, 'repair', contextId)
+          : await api.appAnalyze(job.id, feedback, sessionId, contextId)
       const updated = parseJson<AppDeliveryJob | null>(raw, null)
       if (!updated) throw new Error('未收到有效的 AI 修复任务')
+      setRepairDriftModal(null)
       setWizardJob(updated)
       setWizardStep(2)
       navigate?.(updated)
@@ -1582,6 +1597,30 @@ export function AppsPanel({
     } finally {
       setWizardBusy(false)
     }
+  }
+
+  const handleLaunchRepair = async (job = wizardJob) => {
+    if (!job || !canRepairDeployment(job) || wizardBusy) return
+    const reason = job.error || job.verification?.detail || '应用部署或验收失败。'
+    const evidence = isBuildTimeout(job.deploymentProgress, job.error)
+      ? '本次镜像构建超过平台等待上限。核对构建耗时步骤、依赖下载、缓存与包源。'
+      : '核对失败日志、实际交付的 Dockerfile、启动入口、依赖和镜像内路径。'
+    const feedback = `${reason}\n先读取本次部署日志（@deployment/logs）和失败制品。${evidence}只修改有证据的问题，保留已确认的数据库、挂载和凭据。提交修正方案后等待用户核对发布。`
+    if (job.sourcePath && !job.sourceSyncDisabled && api.appCheckSourceDrift && api.appAnalyzeWithOptions) {
+      setWizardBusy(true)
+      setWizardError(null)
+      try {
+        const drift = parseJson<SourceDriftReport | null>(await api.appCheckSourceDrift(job.id, contextId), null)
+        if (drift && (drift.status === 'drifted' || drift.status === 'missing')) {
+          setWizardBusy(false)
+          setRepairDriftModal({ job, feedback, drift })
+          return
+        }
+      } catch {
+      }
+      setWizardBusy(false)
+    }
+    await launchRepairWithStrategy(job, feedback)
   }
 
   const handleRepairFromDetail = async (app: DeployedApp, existingRepairJob?: AppDeliveryJob, fallbackJob?: AppDeliveryJob) => {
@@ -4191,6 +4230,17 @@ export function AppsPanel({
           </section>
         </div>
       )}
+      <SourceDriftModal
+        open={Boolean(repairDriftModal)}
+        drift={repairDriftModal?.drift ?? null}
+        busy={wizardBusy}
+        error={wizardError ?? undefined}
+        onCancel={() => setRepairDriftModal(null)}
+        onConfirm={strategy => {
+          if (!repairDriftModal) return
+          void launchRepairWithStrategy(repairDriftModal.job, repairDriftModal.feedback, strategy)
+        }}
+      />
     </div>
   )
 }

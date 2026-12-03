@@ -202,6 +202,17 @@ export interface AppDeploymentStartupCheck {
   active_version_running: boolean
 }
 
+export interface SourceDriftReport {
+  status: 'clean' | 'drifted' | 'missing' | 'not_applicable'
+  changed: boolean
+  sourceExists: boolean
+  sourceRoot: string
+  added: string[]
+  modified: string[]
+  removed: string[]
+  totalChanges: number
+}
+
 export interface AppDeliveryJob {
   activityAt?: number
   retryAppId?: string
@@ -223,6 +234,8 @@ export interface AppDeliveryJob {
     undoneAt?: number
   }
   sourceSyncConflicts?: string[]
+  sourceSyncDisabled?: boolean
+  sourceDrift?: SourceDriftReport
   requestId?: string
   startupCheck?: AppDeploymentStartupCheck
   analysisSessionId?: string
@@ -339,6 +352,8 @@ export interface OpcApi {
   appCreate(input: string, session: string, context: string): Promise<string>
   appAnalyze(id: string, feedback: string, session: string, context: string): Promise<string>
   appAnalyzeWithMode?(id: string, feedback: string, session: string, mode: string, context: string): Promise<string>
+  appCheckSourceDrift?(id: string, context: string): Promise<string>
+  appAnalyzeWithOptions?(id: string, feedback: string, session: string, optionsJson: string, context: string): Promise<string>
   appPrepare(id: string, hash: string, context: string): Promise<string>
   appPrepareWithOptions?(id: string, hash: string, optionsJson: string, context: string): Promise<string>
   appUndoSourceSync?(id: string, optionsJson: string, context: string): Promise<string>
