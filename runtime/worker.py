@@ -350,11 +350,20 @@ def compute_source_drift(root: Path) -> dict:
             "total_changes": 0,
         }
     live_files, _, _ = d.inspect_clean_live_directory(source)
-    baseline_map = {
-        item["path"]: item
+    is_staged = inv.get("staged_source") is True
+    raw_baseline = [
+        item
         for item in (inv.get("files") or [])
         if isinstance(item, dict) and isinstance(item.get("path"), str)
-    }
+    ]
+    if not is_staged:
+        raw_baseline, _ = filter_analysis_files(raw_baseline, source, d.EXCLUDED)
+        raw_baseline = [
+            item
+            for item in raw_baseline
+            if not any(part in d.EXCLUDED for part in Path(item["path"]).parts)
+        ]
+    baseline_map = {item["path"]: item for item in raw_baseline}
     live_map = {
         item["path"]: item
         for item in live_files
@@ -386,6 +395,11 @@ def compute_source_drift(root: Path) -> dict:
                     modified.append(path)
     total_changes = len(added) + len(modified) + len(removed)
     changed = total_changes > 0
+    if not is_staged and not changed:
+        try:
+            d.refresh_staged_directory(root / "review", source)
+        except ValueError:
+            pass
     return {
         "status": "drifted" if changed else "clean",
         "changed": changed,

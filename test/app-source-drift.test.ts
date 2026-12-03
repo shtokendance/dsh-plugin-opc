@@ -370,3 +370,56 @@ test('6. Step 3 full-tree drift guard blocks bundling when non-proposal file cha
     await rm(home, { recursive: true, force: true })
   }
 })
+
+test('7. legacy job without staged_source ignores noise in baseline and auto-stages clean source when unchanged', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'opc-drift-legacy-'))
+  try {
+    const userSource = join(home, 'my-app')
+    await mkdir(join(userSource, 'node_modules', 'dep'), { recursive: true })
+    const originalServer = 'const host = "127.0.0.1";\n'
+    await writeFile(join(userSource, '.gitignore'), '*.log\n', 'utf8')
+    await writeFile(join(userSource, 'server.js'), originalServer, 'utf8')
+    await writeFile(join(userSource, 'debug.log'), 'noisy log\n', 'utf8')
+    await writeFile(join(userSource, 'node_modules', 'dep', 'index.js'), 'module.exports = 1\n', 'utf8')
+
+    const appUrl = 'http://drift-app.apps.opc.test'
+    const { delivery, expected, scopeDir } = createTestDelivery(home, appUrl)
+    const created = await delivery.create({ name: '老任务升级测试', slug: 'drift-app', source: userSource }, 's1', expected)
+    const jobRoot = join(scopeDir, created.id)
+    const invPath = join(jobRoot, 'review', 'inventory.json')
+    const inv = JSON.parse(await readFile(invPath, 'utf8'))
+    delete inv.staged_source
+    inv.files.push(
+      { path: 'debug.log', bytes: 10, sha256: 'deadbeef' },
+      { path: 'node_modules/dep/index.js', bytes: 19, sha256: 'cafebabe' },
+    )
+    await writeFile(invPath, JSON.stringify(inv, null, 2), 'utf8')
+    await rm(join(jobRoot, 'review', 'source'), { recursive: true, force: true })
+
+    const cleanDrift = await delivery.checkSourceDrift(created.id, expected)
+    assert.equal(cleanDrift.status, 'clean')
+    assert.equal(cleanDrift.changed, false)
+    assert.deepEqual(cleanDrift.removed, [])
+    assert.equal(existsSync(join(jobRoot, 'review', 'source', 'server.js')), true)
+    assert.equal(existsSync(join(jobRoot, 'review', 'source', 'debug.log')), false)
+    assert.equal(existsSync(join(jobRoot, 'review', 'source', 'node_modules')), false)
+    const upgradedInv = JSON.parse(await readFile(invPath, 'utf8'))
+    assert.equal(upgradedInv.staged_source, true)
+
+    const inv2 = JSON.parse(await readFile(invPath, 'utf8'))
+    delete inv2.staged_source
+    inv2.files.push({ path: 'debug.log', bytes: 10, sha256: 'deadbeef' })
+    await writeFile(invPath, JSON.stringify(inv2, null, 2), 'utf8')
+    await rm(join(jobRoot, 'review', 'source'), { recursive: true, force: true })
+    await writeFile(join(userSource, 'server.js'), 'const host = "0.0.0.0";\n', 'utf8')
+
+    const realDrift = await delivery.checkSourceDrift(created.id, expected)
+    assert.equal(realDrift.status, 'drifted')
+    assert.equal(realDrift.changed, true)
+    assert.deepEqual(realDrift.modified, ['server.js'])
+    assert.deepEqual(realDrift.removed, [])
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
