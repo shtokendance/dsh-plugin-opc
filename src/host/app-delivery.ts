@@ -1053,7 +1053,7 @@ export class AppDelivery {
     if (isUpgrade) {
       const existing = await this.platform('/' + input.slug, expected)
       if (!existing.can_manage) throw new Error('只有应用创建人或管理员可以升级此应用')
-      if (existing.current_version === 0 && existing.status === 'failed') {
+      if (existing.current_version === 0 && (existing.status === 'failed' || (existing.status === 'draft' && !previous?.reservationId))) {
         if (typeof existing.id !== 'string' || !existing.id) throw new Error('无法核对待重试的应用标识')
         retryAppId = existing.id
       } else if (!(existing.current_version > 0)) {
