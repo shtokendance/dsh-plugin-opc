@@ -3,10 +3,11 @@ import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { parsePlatformBaseUrl } from './http.ts'
+import { DEFAULT_WORKBENCH_NAME } from '../workbench-config.ts'
 
 export const DEFAULT_PLATFORM_BASE = 'https://aiwork.benlai.com'
 export const DEFAULT_APP_DEFAULT_PORT = 8080
-export const DEFAULT_WORKBENCH_NAME = '本来工作台'
+export { DEFAULT_WORKBENCH_NAME }
 
 export interface StoredOpcConfig {
   platform_base: string

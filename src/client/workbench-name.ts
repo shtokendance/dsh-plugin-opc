@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from 'react'
 
-export const DEFAULT_WORKBENCH_NAME = '本来工作台'
+import { DEFAULT_WORKBENCH_NAME } from '../workbench-config.ts'
+
+export { DEFAULT_WORKBENCH_NAME }
 
 let currentWorkbenchName = DEFAULT_WORKBENCH_NAME
 const listeners = new Set<() => void>()
