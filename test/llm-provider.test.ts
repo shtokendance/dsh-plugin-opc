@@ -220,3 +220,83 @@ test('BenlaiLlmAdapter loads KnowledgeQA models from platform-opc and streams di
     await new Promise<void>(resolve => directGateway.close(() => resolve()))
   }
 })
+
+test('BenlaiLlmAdapter sends X-OPC-App: workopc, falls back to wecom_id for user, and refreshes on 403', async () => {
+  const seenPlatformHeaders: Record<string, string>[] = []
+  const seenGatewayHeaders: Record<string, string>[] = []
+  let seenUser = ''
+  let gatewayCalls = 0
+  let currentKey = 'sk-old'
+
+  const directGateway = createServer(async (req, res) => {
+    seenGatewayHeaders.push({
+      auth: String(req.headers.authorization ?? ''),
+      opcApp: String(req.headers['x-opc-app'] ?? ''),
+    })
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(Buffer.from(chunk))
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    seenUser = String(body.user ?? '')
+    gatewayCalls++
+    if (req.headers.authorization === 'Bearer sk-old') {
+      res.writeHead(403, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: { message: 'model not allowed for key' } }))
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] })}\n\n`)
+    res.write('data: [DONE]\n\n')
+    res.end()
+  })
+  await new Promise<void>(resolve => directGateway.listen(0, '127.0.0.1', resolve))
+  const directAddr = directGateway.address()
+  assert.ok(directAddr && typeof directAddr !== 'string')
+
+  const platformServer = createServer((req, res) => {
+    seenPlatformHeaders.push({
+      opcApp: String(req.headers['x-opc-app'] ?? ''),
+    })
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({
+      configured: true,
+      app: 'workopc',
+      wecom_id: 'wx-u1',
+      key_expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      models: [{
+        id: 'm-auto',
+        model_name: 'benlai/auto',
+        name: 'Auto',
+        base_url: `http://127.0.0.1:${directAddr.port}/v1`,
+        api_key: currentKey,
+      }],
+    }))
+  })
+  await new Promise<void>(resolve => platformServer.listen(0, '127.0.0.1', resolve))
+  const platformAddr = platformServer.address()
+  assert.ok(platformAddr && typeof platformAddr !== 'string')
+
+  try {
+    const adapter = new BenlaiLlmAdapter({
+      baseUrl: () => `http://127.0.0.1:${platformAddr.port}`,
+      token: async () => 'platform-access-token',
+    })
+    await adapter.refreshModels()
+    currentKey = 'sk-fresh'
+
+    const chunks: StreamChunk[] = []
+    for await (const chunk of adapter.stream({ model: 'm-auto', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] })) {
+      chunks.push(chunk)
+    }
+
+    assert.equal(gatewayCalls, 2)
+    assert.equal(seenPlatformHeaders[0]?.opcApp, 'workopc')
+    assert.equal(seenPlatformHeaders[1]?.opcApp, 'workopc')
+    assert.equal(seenGatewayHeaders[0]?.opcApp, 'workopc')
+    assert.equal(seenGatewayHeaders[1]?.auth, 'Bearer sk-fresh')
+    assert.equal(seenUser, 'wx-u1')
+    assert.ok(chunks.some(c => c.type === 'finish'))
+  } finally {
+    await new Promise<void>(resolve => platformServer.close(() => resolve()))
+    await new Promise<void>(resolve => directGateway.close(() => resolve()))
+  }
+})

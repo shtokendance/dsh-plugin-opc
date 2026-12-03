@@ -171,6 +171,7 @@ export class AuthManager extends EventEmitter {
     const tenant = old?.subject === subject && spaces.includes(old.tenant) ? old.tenant : spaces.includes(text(view.tenant)) ? text(view.tenant) : spaces[0] ?? ''
     return { issuer: this.http.base.origin, subject, tenant, spaces, generation: newLogin || !old ? this.contexts.epoch + 1 : old.generation + Number(old.tenant !== tenant),
       displayName: text(view.name) || old?.displayName || '', email: text(view.email) || old?.email || '',
+      wecomId: text(view.wecom_id) || (!newLogin && old?.subject === subject ? old?.wecomId : '') || '',
       spacesDetail: spaces.map(id => {
         const details = Array.isArray(view.spaces_detail) ? view.spaces_detail : []
         const detail = details.find(item => item && typeof item === 'object' && item.id === id)

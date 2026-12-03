@@ -206,6 +206,8 @@ export class BenlaiLlmAdapter extends LlmAdapter {
   private providerName = DEFAULT_BENLAI_PROVIDER_NAME
   private defaultPublicUrl = DEFAULT_LITELLM_PUBLIC_URL
   private catalog: PlatformLlmModelDescriptor[] = []
+  private wecomId = ''
+  private keyExpiresAtMs = 0
 
   constructor(private readonly client: BenlaiLlmClient) {
     super()
@@ -239,6 +241,8 @@ export class BenlaiLlmAdapter extends LlmAdapter {
 
   clearModels(): void {
     this.catalog = []
+    this.wecomId = ''
+    this.keyExpiresAtMs = 0
     this.providerName = DEFAULT_BENLAI_PROVIDER_NAME
     this.defaultPublicUrl = this.client.defaultLiteLLMUrl?.()?.trim() || DEFAULT_LITELLM_PUBLIC_URL
   }
@@ -251,6 +255,7 @@ export class BenlaiLlmAdapter extends LlmAdapter {
       headers: {
         Authorization: `Bearer ${token}`,
         Accept: 'application/json',
+        'X-OPC-App': 'workopc',
         ...attributionHeaders(),
       },
       signal,
@@ -262,8 +267,14 @@ export class BenlaiLlmAdapter extends LlmAdapter {
       configured?: boolean
       provider_name?: string
       default_public_url?: string
+      wecom_id?: string
+      key_expires_at?: string
       models?: PlatformLlmModelDescriptor[]
     }
+    this.wecomId = typeof payload.wecom_id === 'string' ? payload.wecom_id.trim() : ''
+    this.keyExpiresAtMs = typeof payload.key_expires_at === 'string' && payload.key_expires_at.trim()
+      ? (Date.parse(payload.key_expires_at.trim()) || 0)
+      : 0
     this.providerName = typeof payload.provider_name === 'string' && payload.provider_name.trim()
       ? payload.provider_name.trim()
       : DEFAULT_BENLAI_PROVIDER_NAME
@@ -277,54 +288,79 @@ export class BenlaiLlmAdapter extends LlmAdapter {
   }
 
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-    let entry = this.catalog.find(item => item.id === options.model || item.model_name === options.model)
+    const isCredentialNearExpiry = this.keyExpiresAtMs > 0 && Date.now() >= this.keyExpiresAtMs - 60_000
+    let entry = isCredentialNearExpiry
+      ? undefined
+      : this.catalog.find(item => item.id === options.model || item.model_name === options.model)
     if (!entry) {
       await this.refreshModels(options.signal)
       entry = this.catalog.find(item => item.id === options.model || item.model_name === options.model)
     }
     if (!entry || !entry.api_key?.trim()) {
-      throw new LlmError(`本来 AI 模型未配置或已失效：${options.model}`, 'AUTH', { status: 401 })
+      throw new LlmError(`本来 AI 模型未配置或已无权限：${options.model}`, 'AUTH', { status: 403 })
     }
     const effort = options.reasoningEffort
     if (effort !== undefined && !reasoningInfo(entry)?.efforts.some(level => level.id === effort)) {
       throw new LlmError(`本来 AI 模型 ${options.model} 不支持推理档位 ${effort}`, 'UNSUPPORTED_REASONING_EFFORT')
     }
-    const endpoint = resolveDirectEndpoint(entry.base_url, this.defaultPublicUrl)
-    const requestBody: Record<string, unknown> = {
-      model: entry.model_name?.trim() || entry.id,
-      messages: await serializeMessages(options, entry.supports_vision === true, this.client.attachments?.()),
-      stream: true,
-      stream_options: { include_usage: true },
+    const messages = await serializeMessages(options, entry.supports_vision === true, this.client.attachments?.())
+    const buildRequestBody = (target: PlatformLlmModelDescriptor): Record<string, unknown> => {
+      const body: Record<string, unknown> = {
+        model: target.model_name?.trim() || target.id,
+        messages,
+        stream: true,
+        stream_options: { include_usage: true },
+      }
+      if (effort !== undefined) body.reasoning_effort = effort
+      const userId = this.client.userId?.()?.trim() || this.wecomId
+      if (userId) body.user = userId
+      if (options.tools && options.tools.length > 0) {
+        body.tools = options.tools.map(tool => ({
+          type: 'function',
+          function: {
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.parameters,
+          },
+        }))
+      }
+      if (typeof options.temperature === 'number') body.temperature = options.temperature
+      if (typeof options.maxTokens === 'number') body.max_tokens = options.maxTokens
+      if (options.stop && options.stop.length > 0) body.stop = options.stop
+      return body
     }
-    if (effort !== undefined) requestBody.reasoning_effort = effort
-    const userId = this.client.userId?.()?.trim()
-    if (userId) requestBody.user = userId
-    if (options.tools && options.tools.length > 0) {
-      requestBody.tools = options.tools.map(tool => ({
-        type: 'function',
-        function: {
-          name: tool.name,
-          description: tool.description,
-          parameters: tool.parameters,
-        },
-      }))
-    }
-    if (typeof options.temperature === 'number') requestBody.temperature = options.temperature
-    if (typeof options.maxTokens === 'number') requestBody.max_tokens = options.maxTokens
-    if (options.stop && options.stop.length > 0) requestBody.stop = options.stop
 
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${entry.api_key.trim()}`,
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream',
-        ...attributionHeaders(),
-      },
-      body: JSON.stringify(requestBody),
-      signal: options.signal,
-    })
+    const sendDirect = (target: PlatformLlmModelDescriptor) => {
+      const endpoint = resolveDirectEndpoint(target.base_url, this.defaultPublicUrl)
+      return fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${target.api_key?.trim() ?? ''}`,
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          'X-OPC-App': 'workopc',
+          ...attributionHeaders(),
+        },
+        body: JSON.stringify(buildRequestBody(target)),
+        signal: options.signal,
+      })
+    }
+
+    let response = await sendDirect(entry)
+    if (response.status === 401 || response.status === 403) {
+      await response.text().catch(() => '')
+      await this.refreshModels(options.signal)
+      const refreshed = this.catalog.find(item => item.id === options.model || item.model_name === options.model)
+      if (!refreshed || !refreshed.api_key?.trim()) {
+        throw new LlmError(`模型 ${options.model} 访问被拒绝或已对 WorkOPC 停用`, 'AUTH', { status: 403 })
+      }
+      response = await sendDirect(refreshed)
+    }
     if (!response.ok) {
+      if (response.status === 403) {
+        await response.text().catch(() => '')
+        throw new LlmError(`模型 ${options.model} 访问被拒绝（403），请确认应用权限`, 'AUTH', { status: 403 })
+      }
       throw mapHttpError(response.status, await response.text().catch(() => ''))
     }
     if (!response.body) {
@@ -515,7 +551,7 @@ export function mountBenlaiLlmProvider(ctx: Context, auth: AuthManager, core: Op
   const adapter = new BenlaiLlmAdapter({
     baseUrl: () => auth.http.base.origin,
     token: () => auth.token(),
-    userId: () => auth.state.context?.subject,
+    userId: () => auth.state.context?.wecomId || auth.state.context?.subject,
     defaultLiteLLMUrl: () => process.env.LITELLM_PUBLIC_URL?.trim() || DEFAULT_LITELLM_PUBLIC_URL,
     attachments: () => ctx.get('attachments'),
   })

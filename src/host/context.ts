@@ -9,6 +9,7 @@ export interface EnterpriseContext {
   spacesDetail?: { id: string; name: string }[]
   displayName?: string
   email?: string
+  wecomId?: string
 }
 
 export class OpcError extends Error {
