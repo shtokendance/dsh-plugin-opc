@@ -13,7 +13,6 @@ import { followsDeploymentAttempt, isBuildTimeout, type DeploymentAttemptProgres
 import { detectRuntimeLogFailure } from '../runtime-log-failure.ts'
 import type { OpcCore } from './core.ts'
 import { identityHash } from './context.ts'
-import { DEFAULT_APP_DOMAIN_ROOT } from './opc-config.ts'
 import { resetPythonResolutionCache, resolvePythonInterpreter, workerEnv } from './python-runtime.ts'
 
 export const ROLLBACK_NOTICE = '回滚恢复代码与运行配置，不自动回退数据库/卷中的业务数据；旧代码和新数据兼容性仍需验证。'
@@ -824,7 +823,7 @@ export class AppDelivery {
       ? this.options.appDefaultPort!
       : 8080
     return {
-      appDomainRoot: appDomainRoot || DEFAULT_APP_DOMAIN_ROOT,
+      appDomainRoot,
       defaultPort,
       platformBaseUrl: this.core.auth?.http?.base?.toString()?.replace(/\/+$/, '') ?? '',
     }

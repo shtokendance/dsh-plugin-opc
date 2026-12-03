@@ -4,6 +4,8 @@
       name: 'dsh-plugin-opc'
       config:
         platformBaseUrl: https://aiwork.benlai.com
+        # 客户部署可填写 apps.example.com。留空时从平台读取应用域名。
+        appDomainRoot: ''
         workbenchName: 本来工作台
         clientId: work-desktop
         # 留空使用 DSH home；可显式指定本机受管技能目录。
