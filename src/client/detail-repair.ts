@@ -17,3 +17,19 @@ export function buildDetailRepairFeedback(input: {
   parts.push('请根据以上报错与日志定位根因，最小化修复启动、依赖或配置问题，保留已确认的数据库、挂载和凭据，提交修正方案后等待用户核对发布。')
   return parts.join('\n\n')
 }
+
+export function resolveFallbackModelSelection(
+  jobModel?: { provider?: string; model?: string; reasoningEffort?: string },
+  modelGroups: readonly { id: string; models: readonly { id: string }[] }[] = [],
+): { provider: string; model: string; reasoningEffort?: string } | undefined {
+  if (jobModel?.provider && jobModel?.model) {
+    return {
+      provider: jobModel.provider,
+      model: jobModel.model,
+      ...(jobModel.reasoningEffort ? { reasoningEffort: jobModel.reasoningEffort } : {}),
+    }
+  }
+  const group = modelGroups.find(item => item.models.length > 0)
+  if (!group) return undefined
+  return { provider: group.id, model: group.models[0].id }
+}

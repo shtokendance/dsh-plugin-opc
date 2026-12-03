@@ -13,11 +13,12 @@ import {
   AnalysisBudget,
   createDeliveryToolGuard,
   hasUsableSessionCwd,
+  resolveFreshAgentOptions,
   resolvePersistentSessionCwd,
   scheduleAnalysisInject,
 } from '../src/host/analysis-budget.ts'
 import { DELIVERY_DRAFT_RETENTION_MS } from '../src/delivery-conversation.ts'
-import { buildDetailRepairFeedback } from '../src/client/detail-repair.ts'
+import { buildDetailRepairFeedback, resolveFallbackModelSelection } from '../src/client/detail-repair.ts'
 
 test('AnalysisBudget triggers soft and urgent convergence nudges at step and time thresholds', () => {
   const start = 1_000_000
@@ -204,4 +205,35 @@ test('buildDetailRepairFeedback includes failure summary and runtime/build log e
   assert.match(feedback, /TAIL_RUNTIME_ERR/)
   assert.match(feedback, /BUILD_ERR_LINE/)
   assert.match(feedback, /定位根因/)
+})
+
+test('resolveFreshAgentOptions preserves model selection when auto-creating a replacement session', () => {
+  assert.deepEqual(
+    resolveFreshAgentOptions({ provider: 'p1', model: 'm1' }, { provider: 'p2', model: 'm2' }),
+    { provider: 'p1', model: 'm1' },
+  )
+  assert.deepEqual(
+    resolveFreshAgentOptions(undefined, { provider: 'benlai', model: 'glm-5.4' }),
+    { provider: 'benlai', model: 'glm-5.4' },
+  )
+  assert.deepEqual(
+    resolveFreshAgentOptions(undefined, undefined, { provider: 'workbuddy', model: 'hy4flash-free', reasoningEffort: 'low' }),
+    { provider: 'workbuddy', model: 'hy4flash-free', reasoningEffort: 'low' },
+  )
+  assert.equal(resolveFreshAgentOptions(undefined, undefined, undefined), undefined)
+})
+
+test('resolveFallbackModelSelection picks previous job model or first available group model', () => {
+  assert.deepEqual(
+    resolveFallbackModelSelection(
+      { provider: 'benlai', model: 'glm-5.4', reasoningEffort: 'medium' },
+      [{ id: 'other', models: [{ id: 'm1' }] }],
+    ),
+    { provider: 'benlai', model: 'glm-5.4', reasoningEffort: 'medium' },
+  )
+  assert.deepEqual(
+    resolveFallbackModelSelection(undefined, [{ id: 'benlai', models: [{ id: 'auto' }, { id: 'glm' }] }]),
+    { provider: 'benlai', model: 'auto' },
+  )
+  assert.equal(resolveFallbackModelSelection(undefined, []), undefined)
 })

@@ -15,6 +15,7 @@ import {
   AnalysisBudget,
   createDeliveryToolGuard,
   hasUsableSessionCwd,
+  resolveFreshAgentOptions,
   resolvePersistentSessionCwd,
   scheduleAnalysisInject,
 } from './analysis-budget.ts'
@@ -187,24 +188,35 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
     return live
   }
   const openSession = async (
-    job: DeliveryJob, live: AnalysisSession, options: Omit<CreateAgentOptions, 'sessionId' | 'meta'>, root?: string,
+    job: DeliveryJob,
+    live: AnalysisSession,
+    options: Omit<CreateAgentOptions, 'sessionId' | 'meta'>,
+    root?: string,
+    fallbackAgentOptions?: CreateAgentOptions['agentOptions'],
   ) => {
     if (live.handle) return live.handle
     live.opening ??= (async () => {
       const setup = (child: Context) => { setupSession(child, job, live) }
       const sessionCwd = resolvePersistentSessionCwd(root)
       if (sessionCwd) mkdirSync(sessionCwd, { recursive: true })
+      const sessionId = job.analysisSessionId as never
+      const existing = sessionId ? ctx.agents.get(sessionId) : undefined
+      const existingModel = existing?.model.current() ?? existing?.session.requestHeader()?.config
+      const freshAgentOptions = resolveFreshAgentOptions(
+        options.agentOptions as { provider: string; model: string; reasoningEffort?: string } | undefined,
+        existingModel as { provider: string; model: string; reasoningEffort?: string } | undefined,
+        fallbackAgentOptions as { provider: string; model: string; reasoningEffort?: string } | undefined,
+      )
       const createFresh = () => {
         job.keepCurrentSession = false
         return ctx.agents.create({
           ...options,
+          ...(freshAgentOptions ? { agentOptions: freshAgentOptions as CreateAgentOptions['agentOptions'] } : {}),
           setup,
           sessionId: randomUUID() as never,
           ...(sessionCwd ? { meta: { cwd: sessionCwd } } : {}),
         })
       }
-      const sessionId = job.analysisSessionId as never
-      const existing = sessionId ? ctx.agents.get(sessionId) : undefined
       if (job.keepCurrentSession) {
         delivery.validateSessionReuse?.(String(sessionId))
         if (!existing) throw new Error('当前会话不可用，请打开原会话后继续交付')
@@ -833,12 +845,18 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
       output,
       execute: args => submitProposal({}, true, args.inherit),
     }))
+    const fallbackAgentOptions = selection
+      ? { provider: selection.provider, model: selection.model, reasoningEffort: selection.reasoningEffort }
+      : undefined
     live.followupPrompt = undefined
     live.round = round
     let analysis: AgentHandle
     try {
       live.registerRound?.(round)
-      analysis = await openSession(job, live, { agentOptions, signal: abort }, root)
+      analysis = await openSession(job, live, { agentOptions, signal: abort }, root, fallbackAgentOptions)
+      if (!(analysis.agent.model?.current() ?? analysis.agent.session.requestHeader()?.config) && fallbackAgentOptions) {
+        analysis.agent.model?.select(fallbackAgentOptions)
+      }
     } catch (error) {
       sessions.delete(job.id)
       sessionReady.resolve(false)
