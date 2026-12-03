@@ -95,7 +95,7 @@ export class AnalysisBudget {
   }
 
   onUnexpectedToolCall(toolName: string): AnalysisNudge | undefined {
-    if (this.assessment || this.submitted || !toolName || toolName.startsWith('opc_delivery_')) return undefined
+    if (this.assessment || this.submitted || !toolName || toolName === 'run_code' || toolName.startsWith('opc_delivery_')) return undefined
     this.unexpectedToolCalls += 1
     if (this.unexpectedToolCalls === 1) {
       return {
@@ -130,7 +130,7 @@ export function createDeliveryToolGuard(
 ): (exec: { name: string }) => string | undefined {
   return exec => {
     const allowed = getAllowedTools()
-    if (!allowed || allowed.has(exec.name)) return undefined
+    if (!allowed || exec.name === 'run_code' || allowed.has(exec.name)) return undefined
     const names = [...allowed].join('、')
     return `当前处于 OPC 应用部署/更新阶段，禁止执行 ${exec.name}。请仅使用本阶段允许的交付工具（${names}）。`
   }

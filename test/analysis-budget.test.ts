@@ -103,6 +103,7 @@ test('AnalysisBudget emits tool-guard nudges on unexpected non-delivery tools li
   const budget = new AnalysisBudget({ startedAt: 4_000_000 })
   assert.equal(budget.onUnexpectedToolCall('opc_delivery_inspect'), undefined)
   assert.equal(budget.onUnexpectedToolCall('opc_delivery_draft'), undefined)
+  assert.equal(budget.onUnexpectedToolCall('run_code'), undefined)
 
   const first = budget.onUnexpectedToolCall('cua_run_code')
   assert.equal(first?.level, 'soft')
@@ -162,6 +163,7 @@ test('createDeliveryToolGuard blocks cua_run_code during active delivery rounds 
 
   allowed = new Set(['opc_delivery_inspect', 'opc_delivery_draft', 'opc_delivery_submit'])
   assert.equal(guard({ name: 'opc_delivery_inspect' }), undefined)
+  assert.equal(guard({ name: 'run_code' }), undefined)
 
   const cuaDenial = guard({ name: 'cua_run_code' })
   assert.equal(typeof cuaDenial, 'string')
