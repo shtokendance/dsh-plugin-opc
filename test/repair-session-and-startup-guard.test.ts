@@ -279,3 +279,66 @@ test('4. domain deployment verification fails instead of marking verified when r
     await rm(home, { recursive: true, force: true })
   }
 })
+
+test('5. verified job with succeeded deploymentProgress does not block keepCurrentSession in the same chat', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'opc-verified-session-free-'))
+  try {
+    const userSource = join(home, 'my-app')
+    await mkdir(userSource, { recursive: true })
+    await writeFile(join(userSource, 'server.js'), 'console.log(1)\n', 'utf8')
+    const appUrl = 'http://guard-app.apps.opc.test'
+    const { delivery, expected, scopeDir } = createTestDelivery(home, appUrl, async (path) => {
+      if (path.includes('check-slug')) return { available: true, app_url: appUrl }
+      if (path === '/guard-app') return { slug: 'guard-app', app_url: appUrl, can_manage: true, current_version: 2 }
+      return {}
+    })
+
+    const convId = '11111111-1111-4111-8111-111111111111'
+    const initial = await delivery.create({
+      name: '测试应用',
+      slug: 'guard-app',
+      source: userSource,
+      keepCurrentSession: true,
+    }, convId, expected)
+    const initialPath = join(scopeDir, initial.id, 'job.json')
+    const initialDoc = JSON.parse(await (await import('node:fs/promises')).readFile(initialPath, 'utf8'))
+    initialDoc.status = 'verified'
+    initialDoc.published = true
+    initialDoc.keepCurrentSession = true
+    initialDoc.analysisSessionId = convId
+    initialDoc.analysisSessions = [convId]
+    initialDoc.deploymentProgress = { phase: 'succeeded', retry_safe: false }
+    await writeFile(initialPath, JSON.stringify(initialDoc, null, 2), 'utf8')
+
+    const nextInSameSession = await delivery.create({
+      name: '测试应用',
+      slug: 'guard-app',
+      source: userSource,
+      upgrade: true,
+      keepCurrentSession: true,
+    }, convId, expected)
+    assert.equal(nextInSameSession.status, 'draft')
+    assert.equal(nextInSameSession.analysisSessionId, convId)
+
+    const nextPath = join(scopeDir, nextInSameSession.id, 'job.json')
+    const nextDoc = JSON.parse(await (await import('node:fs/promises')).readFile(nextPath, 'utf8'))
+    nextDoc.status = 'failed'
+    nextDoc.failureStage = 'deployment'
+    nextDoc.deploymentProgress = { phase: 'building', retry_safe: false }
+    await writeFile(nextPath, JSON.stringify(nextDoc, null, 2), 'utf8')
+
+    await assert.rejects(
+      delivery.create({
+        name: '测试应用',
+        slug: 'guard-app',
+        source: userSource,
+        upgrade: true,
+        keepCurrentSession: true,
+      }, convId, expected),
+      /SESSION_CONFLICT/,
+    )
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+

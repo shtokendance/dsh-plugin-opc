@@ -759,9 +759,11 @@ export class AppDelivery {
   }
   private occupiesSession(job: DeliveryJob) {
     if (job.superseded || job.sessionPaused) return false
+    if (this.busy.has(job.id)) return true
+    if (job.status === 'verified') return false
     if (this.isIdleLocalDraft(job) && Date.now() - (job.activityAt ?? Date.now()) >= DELIVERY_SESSION_IDLE_MS) return false
-    return this.busy.has(job.id) || !['verified', 'failed', 'cancelled'].includes(job.status) ||
-      Boolean(job.deploymentProgress && !job.deploymentProgress.retry_safe)
+    return !['failed', 'cancelled'].includes(job.status) ||
+      Boolean(job.deploymentProgress && job.deploymentProgress.phase !== 'succeeded' && !job.deploymentProgress.retry_safe)
   }
   private canRetireInitialAttempt(job: DeliveryJob) {
     return !job.upgrade && ['draft', 'review', 'ready', 'failed', 'cancelled'].includes(job.status) &&
