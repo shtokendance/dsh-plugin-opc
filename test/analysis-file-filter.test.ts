@@ -165,28 +165,32 @@ test('bundle automatically excludes gitignored noise inside directory build_cont
   }
 })
 
-test('prepare blocks oversized non-data code files and oversized directories with clear Top-5 cleanup guidance', async () => {
+test('prepare allows files up to 50MB and blocks files above 50MB or oversized directories with clear Top-5 cleanup guidance', async () => {
   const home = await mkdtemp(join(tmpdir(), 'opc-filter-limits-'))
   try {
+    const allowedSrc = join(home, 'large-allowed')
+    const allowedRoot = join(home, 'job-allowed')
+    await writeTree(allowedSrc, {
+      'server.cjs': 'console.log(1)\n',
+      'dist/index.html': 'x'.repeat(6_000_000),
+      'dist/assets/seal-ocr-en.b64': 'y'.repeat(5_200_000),
+    })
+    await worker({ action: 'prepare', root: allowedRoot, source: allowedSrc, slug: 'large-ok', url: 'http://large-ok.apps.opc.test', live_directory: true })
+    const allowedInv = await worker({ action: 'inventory', root: allowedRoot, start: 1 })
+    const allowedPaths = (allowedInv.files as { path: string }[]).map(f => f.path)
+    assert.ok(allowedPaths.includes('dist/index.html'))
+    assert.ok(allowedPaths.includes('dist/assets/seal-ocr-en.b64'))
+
     const codeSrc = join(home, 'code-too-big')
     const codeRoot = join(home, 'job-code')
     await writeTree(codeSrc, {
       'server.cjs': 'console.log(1)\n',
-      'oversized.js': 'x'.repeat(2_600_000),
+      'oversized.bin': 'x'.repeat(51 * 1024 * 1024),
     })
     await assert.rejects(
       worker({ action: 'prepare', root: codeRoot, source: codeSrc, slug: 'big-code', url: 'http://big-code.apps.opc.test', live_directory: true }),
-      /oversized\.js.*\.gitignore/s,
+      /oversized\.bin.*50\.0 MB.*\.gitignore/s,
     )
-
-    const dataSrc = join(home, 'data-ok')
-    const dataRoot = join(home, 'job-data')
-    await writeTree(dataSrc, {
-      'server.cjs': 'console.log(1)\n',
-      'seed.json': '{"items":[' + '"a",'.repeat(700_000) + '"z"]}',
-    })
-    await worker({ action: 'prepare', root: dataRoot, source: dataSrc, slug: 'data-ok', url: 'http://data-ok.apps.opc.test', live_directory: true })
-    assert.ok((await readFile(join(dataRoot, 'review', 'source', 'seed.json'), 'utf8')).includes('items'))
 
     const manySrc = join(home, 'many-files')
     const manyRoot = join(home, 'job-many')
@@ -199,6 +203,60 @@ test('prepare blocks oversized non-data code files and oversized directories wit
       worker({ action: 'prepare', root: manyRoot, source: manySrc, slug: 'many-files', url: 'http://many-files.apps.opc.test', live_directory: true }),
       /dump-dir.*1000.*\.gitignore/s,
     )
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('prepare ignores .dockerignore during source analysis and filters rebuildable dist/ while preserving Dockerfile-copied or static dist/', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'opc-filter-dist-'))
+  try {
+    const rebuildSrc = join(home, 'rebuildable')
+    const rebuildRoot = join(home, 'job-rebuild')
+    await writeTree(rebuildSrc, {
+      'package.json': JSON.stringify({ name: 'web-app', scripts: { build: 'vite build' } }),
+      'src/main.ts': 'console.log("src")\n',
+      'dist/index.html': '<html>built</html>\n',
+      'dist/assets/app.js': 'console.log("built")\n',
+    })
+    await worker({ action: 'prepare', root: rebuildRoot, source: rebuildSrc, slug: 'rebuild-app', url: 'http://rebuild.apps.opc.test', live_directory: true })
+    const rebuildInv = await worker({ action: 'inventory', root: rebuildRoot, start: 1 })
+    const rebuildPaths = (rebuildInv.files as { path: string }[]).map(f => f.path)
+    assert.ok(rebuildPaths.includes('src/main.ts'))
+    assert.ok(!rebuildPaths.includes('dist/index.html'))
+    assert.ok(!rebuildPaths.includes('dist/assets/app.js'))
+    const rebuildOverview = await worker({ action: 'source_overview', root: rebuildRoot })
+    assert.ok(rebuildOverview.filtered_out.suggested_build_exclude.includes('dist'))
+
+    const dockerignoreSrc = join(home, 'dockerignore-src-web')
+    const dockerignoreRoot = join(home, 'job-dockerignore')
+    await writeTree(dockerignoreSrc, {
+      '.gitignore': 'dist/\n',
+      '.dockerignore': 'src-web\n',
+      'package.json': JSON.stringify({ name: 'admin-wb', scripts: { build: 'node build.cjs' } }),
+      'src-web/index.js': 'console.log("web source")\n',
+      'dist/index.html': '<html>built</html>\n',
+    })
+    await worker({ action: 'prepare', root: dockerignoreRoot, source: dockerignoreSrc, slug: 'admin-wb', url: 'http://admin-wb.apps.opc.test', live_directory: true })
+    const dockerignoreInv = await worker({ action: 'inventory', root: dockerignoreRoot, start: 1 })
+    const dockerignorePaths = (dockerignoreInv.files as { path: string }[]).map(f => f.path)
+    assert.ok(dockerignorePaths.includes('src-web/index.js'))
+    assert.ok(!dockerignorePaths.includes('dist/index.html'))
+
+    const copiedDistSrc = join(home, 'copied-dist')
+    const copiedDistRoot = join(home, 'job-copied-dist')
+    await writeTree(copiedDistSrc, {
+      'package.json': JSON.stringify({ name: 'prebuilt-app', scripts: { build: 'node build.cjs' } }),
+      'Dockerfile': 'FROM node:20-alpine\nWORKDIR /app\nCOPY dist ./dist\nCMD ["node", "server.cjs"]\n',
+      'server.cjs': 'console.log("ok")\n',
+      'src/main.ts': 'console.log("src")\n',
+      'dist/index.html': '<html>prebuilt</html>\n',
+    })
+    await worker({ action: 'prepare', root: copiedDistRoot, source: copiedDistSrc, slug: 'prebuilt-app', url: 'http://prebuilt.apps.opc.test', live_directory: true })
+    const copiedDistInv = await worker({ action: 'inventory', root: copiedDistRoot, start: 1 })
+    const copiedDistPaths = (copiedDistInv.files as { path: string }[]).map(f => f.path)
+    assert.ok(copiedDistPaths.includes('src/main.ts'))
+    assert.ok(copiedDistPaths.includes('dist/index.html'))
   } finally {
     await rm(home, { recursive: true, force: true })
   }
