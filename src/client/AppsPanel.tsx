@@ -2212,11 +2212,16 @@ export function AppsPanel({
 
                 <div className="oa-app-card-actions">
                   {readOnly ? <span className="oa-hint">{t("apps.sharedReadOnly")}</span> : app.status === 'draft' ? (
-                    matchingJob && isResumableJob(matchingJob) && (
-                      <button type="button" className="oa-btn oa-btn-xs oa-btn-accent-soft" onClick={() => void resumeWizardJob(matchingJob)}>
-                        {t("apps.continueDeployment")}
-                      </button>
-                    )
+                    <button
+                      type="button"
+                      className="oa-btn oa-btn-xs oa-btn-accent-soft"
+                      onClick={() => {
+                        if (matchingJob && isResumableJob(matchingJob)) void resumeWizardJob(matchingJob)
+                        else startWizardNew(app)
+                      }}
+                    >
+                      {t("apps.continueDeployment")}
+                    </button>
                   ) : isFailed ? (
                     <>
                       <button type="button" className="oa-btn oa-btn-xs" onClick={() => {
@@ -2274,7 +2279,7 @@ export function AppsPanel({
       { id: 4, label: '部署与使用' },
     ]
     const upgrading = Boolean(upgradeTarget || wizardJob?.upgrade || wizardJob?.published)
-    const retryingFirst = Boolean(wizardJob?.retryAppId || (upgradeTarget?.current_version === 0 && upgradeTarget.status === 'failed'))
+    const retryingFirst = Boolean(wizardJob?.retryAppId || (upgradeTarget?.current_version === 0 && (upgradeTarget.status === 'failed' || upgradeTarget.status === 'draft')))
     const effectiveStep1Port = upgradeTarget?.container_port ?? wizardJob?.port ?? opcConfig.defaultPort
 
     const slugValid = SLUG_RE.test(toAppSlug(appSlug, { allowTrailingDash: false }))
@@ -3349,10 +3354,20 @@ export function AppsPanel({
               <AppIcon name="refresh" size={13} className={detailLoading ? 'oa-spin' : ''} />
               <span>{t("common.refresh")}</span>
             </button>
-            {!readOnly && detailApp.status !== 'draft' && (
-              <button type="button" className="oa-btn oa-btn-sm oa-btn-primary" onClick={() => startWizardNew(detailApp, findAppJob(jobs, detailApp))}>
+            {!readOnly && (
+              <button
+                type="button"
+                className="oa-btn oa-btn-sm oa-btn-primary"
+                onClick={() => {
+                  if (detailApp.status === 'draft' && matchingJob && isResumableJob(matchingJob)) {
+                    void resumeWizardJob(matchingJob)
+                    return
+                  }
+                  startWizardNew(detailApp, matchingJob)
+                }}
+              >
                 <AppIcon name="plus" size={13} />
-                <span>{t(detailApp.current_version === 0 && detailApp.status === 'failed' ? "apps.redeploy" : "apps.deployNewVersion")}</span>
+                <span>{t(detailApp.status === 'draft' ? "apps.continueDeployment" : detailApp.current_version === 0 && detailApp.status === 'failed' ? "apps.redeploy" : "apps.deployNewVersion")}</span>
               </button>
             )}
             {!readOnly && detailApp.can_delete !== false && api.appDeleteWithOptions && (
