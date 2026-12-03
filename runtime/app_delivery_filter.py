@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path, PurePosixPath
@@ -10,6 +11,9 @@ NOISE_DIR_NAMES = {
     "backups", "backup", "workbench-backups",
     "test-results", "playwright-report", "htmlcov", "coverage",
 }
+
+BUILD_OUTPUT_DIR_NAMES = {"dist", "build", "out"}
+SOURCE_DIR_NAMES = {"src", "src-web", "app", "pages", "client", "frontend", "web"}
 
 NOISE_SUFFIXES = {
     ".log", ".old", ".bak", ".tmp", ".swp", ".swo", ".orig", ".rej", ".dmp", ".pid",
@@ -152,16 +156,22 @@ class IgnoreMatcher:
         self.has_negations = any(r.negated for r in self.rules)
 
     @classmethod
-    def from_source(cls, source_dir: Path | None, excluded_dirs: set[str] | None = None) -> "IgnoreMatcher":
+    def from_source(
+        cls,
+        source_dir: Path | None,
+        excluded_dirs: set[str] | None = None,
+        include_dockerignore: bool = False,
+    ) -> "IgnoreMatcher":
         if source_dir is None or not source_dir.is_dir():
             return cls([])
         skip = excluded_dirs or set()
+        target_names = (".gitignore", ".dockerignore") if include_dockerignore else (".gitignore",)
         ignore_files: list[tuple[int, str, Path]] = []
         for parent, dirs, names in os.walk(source_dir, followlinks=False):
             rel_parent = Path(parent).relative_to(source_dir).as_posix()
             base = "" if rel_parent == "." else rel_parent
             depth = 0 if not base else base.count("/") + 1
-            for fname in (".gitignore", ".dockerignore"):
+            for fname in target_names:
                 if fname in names:
                     p = Path(parent) / fname
                     if p.is_file() and not p.is_symlink():
@@ -190,6 +200,13 @@ class IgnoreMatcher:
             if rule.matches(rel_path, is_dir):
                 ignored = not rule.negated
         return ignored
+
+    def is_explicitly_kept(self, rel_path: str, is_dir: bool = False) -> bool:
+        matched_negated = False
+        for rule in self.rules:
+            if rule.matches(rel_path, is_dir):
+                matched_negated = rule.negated
+        return matched_negated
 
     def matched_dir_prefix(self, rel_path: str) -> str | None:
         matched: str | None = None
@@ -226,8 +243,102 @@ def classify_analysis_noise(rel_path: str, matcher: IgnoreMatcher | None = None)
     return None, None
 
 
+def _collect_dockerfile_copied_dirs(source_dir: Path, files: list[dict]) -> set[str]:
+    copied: set[str] = set()
+    for item in files:
+        rel = item["path"]
+        name = PurePosixPath(rel).name.lower()
+        if name != "dockerfile" and not name.startswith("dockerfile."):
+            continue
+        df_path = source_dir / rel
+        if not df_path.is_file():
+            continue
+        try:
+            text = df_path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        parent = PurePosixPath(rel).parent.as_posix()
+        base = "" if parent == "." else parent
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split(None, 1)
+            if len(parts) < 2 or parts[0].upper() not in ("COPY", "ADD"):
+                continue
+            rest = parts[1].strip()
+            tokens: list[str] = []
+            while rest.startswith("--"):
+                flag_split = rest.split(None, 1)
+                tokens.append(flag_split[0])
+                rest = flag_split[1].strip() if len(flag_split) > 1 else ""
+            if any(tok.lower().startswith("--from=") for tok in tokens):
+                continue
+            if rest.startswith("["):
+                try:
+                    arr = json.loads(rest)
+                    srcs = [str(x) for x in arr[:-1]] if isinstance(arr, list) and len(arr) >= 2 else []
+                except ValueError:
+                    srcs = []
+            else:
+                args = rest.split()
+                srcs = args[:-1] if len(args) >= 2 else []
+            for src in srcs:
+                cleaned = src.strip().strip('"').strip("'").lstrip("./").rstrip("/")
+                if not cleaned:
+                    continue
+                resolved = f"{base}/{cleaned}" if base else cleaned
+                norm = PurePosixPath(resolved).as_posix().strip("/")
+                if norm:
+                    copied.add(norm)
+                    first = norm.split("/")[0] if not base else f"{base}/{cleaned.split('/')[0]}"
+                    copied.add(first.strip("/"))
+    return copied
+
+
+def detect_rebuildable_build_dirs(
+    source_dir: Path | None,
+    files: list[dict],
+    matcher: IgnoreMatcher | None = None,
+) -> set[str]:
+    if source_dir is None or not source_dir.is_dir():
+        return set()
+    copied_dirs = _collect_dockerfile_copied_dirs(source_dir, files)
+    candidates: dict[str, str] = {}
+    for item in files:
+        parts = PurePosixPath(item["path"]).parts
+        for idx, part in enumerate(parts[:-1]):
+            if part.lower() in BUILD_OUTPUT_DIR_NAMES:
+                dir_path = "/".join(parts[:idx + 1])
+                parent_prefix = "/".join(parts[:idx])
+                candidates[dir_path] = parent_prefix
+    rebuildable: set[str] = set()
+    for dir_path, parent_prefix in candidates.items():
+        if matcher is not None and matcher.is_explicitly_kept(dir_path, is_dir=True):
+            continue
+        if any(c == dir_path or c.startswith(dir_path + "/") for c in copied_dirs):
+            continue
+        base_dir = source_dir / parent_prefix if parent_prefix else source_dir
+        pkg_path = base_dir / "package.json"
+        if not pkg_path.is_file():
+            continue
+        try:
+            pkg = json.loads(pkg_path.read_text(encoding="utf-8", errors="ignore"))
+        except (OSError, ValueError):
+            continue
+        scripts = pkg.get("scripts") if isinstance(pkg, dict) else None
+        build_cmd = scripts.get("build") if isinstance(scripts, dict) else None
+        if not isinstance(build_cmd, str) or not build_cmd.strip():
+            continue
+        has_source_dir = any((base_dir / s).is_dir() for s in SOURCE_DIR_NAMES)
+        if has_source_dir:
+            rebuildable.add(dir_path)
+    return rebuildable
+
+
 def filter_analysis_files(files: list[dict], source_dir: Path | None, excluded_dirs: set[str] | None = None) -> tuple[list[dict], dict]:
     matcher = IgnoreMatcher.from_source(source_dir, excluded_dirs)
+    rebuildable_dirs = sorted(detect_rebuildable_build_dirs(source_dir, files, matcher))
     kept: list[dict] = []
     buckets: dict[tuple[str, str], int] = {}
     suggested_excludes: set[str] = set()
@@ -236,13 +347,19 @@ def filter_analysis_files(files: list[dict], source_dir: Path | None, excluded_d
     for item in files:
         rel = item["path"]
         reason, group = classify_analysis_noise(rel, matcher)
+        if reason is None and rebuildable_dirs:
+            for bdir in rebuildable_dirs:
+                if rel.startswith(bdir + "/"):
+                    reason = "build_output"
+                    group = bdir
+                    break
         if reason is None:
             kept.append(item)
             continue
         total_filtered += 1
         key_group = group or PurePosixPath(rel).parts[0]
         buckets[(key_group, reason)] = buckets.get((key_group, reason), 0) + 1
-        if reason in ("gitignore", "noise_dir") and group and not any(p.startswith(".") for p in PurePosixPath(group).parts):
+        if reason in ("gitignore", "noise_dir", "build_output") and group and not any(p.startswith(".") for p in PurePosixPath(group).parts):
             suggested_excludes.add(group)
 
     directories = [
@@ -257,9 +374,10 @@ def filter_analysis_files(files: list[dict], source_dir: Path | None, excluded_d
     return kept, summary
 
 
-MAX_CODE_FILE_BYTES = 2 * 1024 * 1024
-MAX_ASSET_FILE_BYTES = 10 * 1024 * 1024
-MAX_DATA_FILE_BYTES = 50 * 1024 * 1024
+MAX_FILE_BYTES = 50 * 1024 * 1024
+MAX_CODE_FILE_BYTES = MAX_FILE_BYTES
+MAX_ASSET_FILE_BYTES = MAX_FILE_BYTES
+MAX_DATA_FILE_BYTES = MAX_FILE_BYTES
 MAX_PREBUILT_FILE_BYTES = 200 * 1024 * 1024
 MAX_PREBUILT_FILE_COUNT = 2
 MAX_DIR_FILES = 1000
@@ -290,12 +408,8 @@ def validate_clean_source_limits(kept_files: list[dict]) -> None:
         if suffix in PREBUILT_SUFFIXES:
             limit = MAX_PREBUILT_FILE_BYTES
             prebuilt_files.append(rel)
-        elif suffix in DATA_SUFFIXES:
-            limit = MAX_DATA_FILE_BYTES
-        elif suffix in ASSET_SUFFIXES:
-            limit = MAX_ASSET_FILE_BYTES
         else:
-            limit = MAX_CODE_FILE_BYTES
+            limit = MAX_FILE_BYTES
         if size > limit:
             oversized.append((size, rel, limit))
         parts = PurePosixPath(rel).parts
