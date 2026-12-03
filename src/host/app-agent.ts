@@ -337,6 +337,9 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
         }
       }
       live.followupPrompt = undefined
+      if (!live.round && !await delivery.canResumeFromChat(job.id, live.context)) {
+        return decision
+      }
       const messages = []
       for (const message of decision.messages) {
         if (message.source.kind !== 'user' || !('rpcId' in message.source)) {

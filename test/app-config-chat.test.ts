@@ -70,6 +70,7 @@ test('step 3 ready deployment answers config questions in pure Q&A mode without 
       inject() {},
       followup() {},
       send() {},
+      cancel() {},
       whenIdle: async () => {},
       ctx: {
         tools: { restrict() {}, register() { return () => {} } },
@@ -116,6 +117,105 @@ test('step 3 ready deployment answers config questions in pure Q&A mode without 
     // Superseded published job should not be treated as Step 3 config review
     await writeFile(jobPath, JSON.stringify({ ...job, superseded: true, published: true }))
     assert.equal(await delivery.getConfigReviewContext(id, context), undefined)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('historical superseded job session allows normal user chat without calling startAnalysis', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'opc-historical-chat-'))
+  try {
+    const contexts = new ContextStore()
+    contexts.replace({ issuer: 'https://example.test', subject: 'user-1', tenant: 'tenant-1', spaces: ['space-1'], generation: 1 })
+    const context = contexts.applicationContextId!
+    const core = Object.assign(new EventEmitter(), { auth: { contexts } }) as unknown as OpcCore
+    const delivery = new AppDelivery(core, home, { async read() { return {} }, async write() {} })
+    const scopeDir = join(home, 'opc', 'apps', identityHash(contexts.captureApplication(context).context))
+
+    const oldId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const oldSession = '11111111-1111-4111-8111-111111111111'
+    const oldRoot = join(scopeDir, oldId)
+    await mkdir(oldRoot, { recursive: true })
+    const oldJob = {
+      id: oldId,
+      name: '旧测试应用',
+      slug: 'hist-app',
+      url: 'http://hist-app.apps.opc.test',
+      session: oldSession,
+      analysisSessionId: oldSession,
+      analysisSessions: [oldSession],
+      modelSelection: { provider: 'fixture', model: 'chosen-model' },
+      status: 'review',
+      proposal: { unresolved: ['q1'] },
+      createdAt: 1_000,
+      events: [],
+    }
+    await writeFile(join(oldRoot, 'job.json'), JSON.stringify(oldJob))
+
+    const newId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const newRoot = join(scopeDir, newId)
+    await mkdir(newRoot, { recursive: true })
+    await writeFile(join(newRoot, 'job.json'), JSON.stringify({
+      id: newId,
+      name: '旧测试应用',
+      slug: 'hist-app',
+      url: 'http://hist-app.apps.opc.test',
+      session: '22222222-2222-4222-8222-222222222222',
+      status: 'verified',
+      published: true,
+      createdAt: 2_000,
+      events: [],
+    }))
+
+    let onStep: ((event: any, next: any) => Promise<unknown>) | undefined
+    let startAnalysisCalled = false
+    const fakeAgent = {
+      session: { id: oldSession, requestHeader: () => ({ config: { provider: 'fixture', model: 'chosen-model' } }) },
+      model: { current: () => ({ provider: 'fixture', model: 'chosen-model' }), select() {} },
+      inject() {},
+      followup() {},
+      send() {},
+      cancel() {},
+      whenIdle: async () => {},
+      ctx: {
+        tools: { restrict() {}, register() { return () => {} } },
+        systemPrompt: { section() { return () => {} } },
+        on(event: string, listener: (event: any, next: any) => Promise<unknown>) {
+          if (event === 'agent/pre-step') onStep = listener
+          return () => {}
+        },
+      },
+    }
+    const fakeContext = {
+      agents: {
+        get: (target: string) => (target === oldSession ? fakeAgent : undefined),
+        resume: async () => ({ agent: fakeAgent, dispose: async () => {} }),
+        create: async () => ({ agent: fakeAgent, dispose: async () => {} }),
+      },
+      on: () => () => {},
+      get: () => undefined,
+      effect() {},
+    }
+    attachAppAgent(fakeContext as any, delivery)
+    const originalStart = delivery.startAnalysis.bind(delivery)
+    delivery.startAnalysis = async (...args) => {
+      startAnalysisCalled = true
+      return originalStart(...args)
+    }
+
+    const ac = new AbortController()
+    const analyzePromise = delivery.analyze!(oldJob as any, oldRoot, '', ac.signal, async () => {})
+    for (let i = 0; i < 40 && !onStep; i++) await new Promise(r => setTimeout(r, 10))
+    assert.ok(onStep)
+    ac.abort()
+    await analyzePromise.catch(() => {})
+
+    const message = { source: { kind: 'user', rpcId: 'normal-q' }, content: [{ type: 'text', text: '请问 Python 的 dict 怎么排序？' }] }
+    const decision = { kind: 'enter', messages: [message] }
+    const result = await onStep!({ signal: new AbortController().signal }, async () => decision)
+    assert.equal(result, decision)
+    assert.equal(startAnalysisCalled, false)
+    assert.equal(await delivery.canResumeFromChat(oldId, context), false)
   } finally {
     await rm(home, { recursive: true, force: true })
   }

@@ -724,6 +724,18 @@ export class AppDelivery {
       storage_mounts,
     }
   }
+  async canResumeFromChat(id: string, expected: string): Promise<boolean> {
+    const scope = this.scope(expected)
+    const opened = await this.open(scope.directory, id).catch(() => undefined)
+    scope.assertCurrent()
+    if (!opened) return false
+    const { job } = opened
+    if (job.superseded || job.sessionPaused) return false
+    if (await this.hasSuccessfulReplacement(scope.directory, job)) return false
+    if (job.status === 'review') return analysisQuestions(job.proposal).length > 0
+    if (job.status === 'failed') return job.failureStage !== 'deployment' || !job.deploymentProgress || job.deploymentProgress.retry_safe === true
+    return job.status === 'cancelled'
+  }
   async getJobByAnalysisSession(sessionId: string, expected: string) {
     const scope = this.scope(expected)
     if (!isDeliveryConversationId(sessionId)) return null
