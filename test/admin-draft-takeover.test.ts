@@ -80,3 +80,12 @@ test('delegated admin taking over remote draft app sets retryAppId and initial d
     await rm(home, { recursive: true, force: true })
   }
 })
+
+test('AppsPanel does not render completed or historical delivery banners above the app list', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const { fileURLToPath } = await import('node:url')
+  const src = await readFile(fileURLToPath(new URL('../src/client/AppsPanel.tsx', import.meta.url)), 'utf8')
+  assert.equal(src.includes('linkedHistory'), false)
+  assert.equal(src.includes('apps.historicalDelivery'), false)
+  assert.equal(src.includes('apps.deliveryCompleted'), false)
+})
