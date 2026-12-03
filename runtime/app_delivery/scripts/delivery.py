@@ -266,6 +266,59 @@ def _stage_clean_source(source, target_source, kept_files):
         dest_item.chmod(0o700 if (src_item.stat().st_mode & 0o111) else 0o600)
 
 
+def inspect_clean_live_directory(source_dir):
+    source = Path(source_dir).resolve()
+    require(source.is_dir() and not source.is_symlink(), "source directory does not exist")
+    raw_files, findings = inspect_source(source, live=True)
+    import sys
+    runtime_dir = str(Path(__file__).resolve().parents[2])
+    if runtime_dir not in sys.path:
+        sys.path.insert(0, runtime_dir)
+    from app_delivery_filter import filter_analysis_files
+    kept_files, filtered_out = filter_analysis_files(raw_files, source, EXCLUDED)
+    kept_set = {item["path"] for item in kept_files}
+    filtered_findings = [item for item in findings if item.get("path") in kept_set]
+    return kept_files, filtered_out, filtered_findings
+
+
+def refresh_staged_directory(work_dir, source_dir):
+    work = Path(work_dir).resolve()
+    source = Path(source_dir).resolve()
+    require(source.is_dir() and not source.is_symlink(), "source directory does not exist")
+    require(not work.is_relative_to(source), "work directory must be outside the source directory")
+    import sys
+    runtime_dir = str(Path(__file__).resolve().parents[2])
+    if runtime_dir not in sys.path:
+        sys.path.insert(0, runtime_dir)
+    from app_delivery_filter import validate_clean_source_limits
+    kept_files, filtered_out, filtered_findings = inspect_clean_live_directory(source)
+    validate_clean_source_limits(kept_files)
+    work.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temp_source = work / f"source-refresh-{uuid.uuid4().hex}"
+    try:
+        _stage_clean_source(source, temp_source, kept_files)
+        dest_source = work / "source"
+        if dest_source.exists() or dest_source.is_symlink():
+            if dest_source.is_symlink() or dest_source.is_file():
+                dest_source.unlink()
+            else:
+                shutil.rmtree(dest_source)
+        temp_source.rename(dest_source)
+    finally:
+        if temp_source.exists():
+            shutil.rmtree(temp_source, ignore_errors=True)
+    inv_path = work / "inventory.json"
+    inv = load(inv_path) if inv_path.is_file() else {}
+    inv["source_type"] = "live-directory"
+    inv["staged_source"] = True
+    inv["source_root"] = str(source)
+    inv["files"] = kept_files
+    inv["filtered_out"] = filtered_out
+    inv["possible_secrets"] = filtered_findings
+    save(inv_path, inv)
+    return {"refreshed": True, "file_count": len(kept_files), "filtered_out": filtered_out}
+
+
 def scan_directory(work_dir, source_dir, slug, url):
     work = Path(work_dir).resolve()
     require(not work.exists(), "work directory already exists; choose a fresh directory")
@@ -274,16 +327,13 @@ def scan_directory(work_dir, source_dir, slug, url):
     source = Path(source_dir).resolve()
     require(source.is_dir() and not source.is_symlink(), "source directory does not exist")
     require(not work.is_relative_to(source), "work directory must be outside the source directory")
-    raw_files, findings = inspect_source(source, live=True)
     import sys
     runtime_dir = str(Path(__file__).resolve().parents[2])
     if runtime_dir not in sys.path:
         sys.path.insert(0, runtime_dir)
-    from app_delivery_filter import filter_analysis_files, validate_clean_source_limits
-    kept_files, filtered_out = filter_analysis_files(raw_files, source, EXCLUDED)
+    from app_delivery_filter import validate_clean_source_limits
+    kept_files, filtered_out, filtered_findings = inspect_clean_live_directory(source)
     validate_clean_source_limits(kept_files)
-    kept_set = {item["path"] for item in kept_files}
-    filtered_findings = [item for item in findings if item.get("path") in kept_set]
     work.mkdir(parents=True, mode=0o700)
     _stage_clean_source(source, work / "source", kept_files)
     inventory = {

@@ -36,6 +36,39 @@ export interface SourceSyncRecord {
   undone?: boolean
   undoneAt?: number
 }
+export interface SourceDriftReport {
+  status: 'clean' | 'drifted' | 'missing' | 'not_applicable'
+  changed: boolean
+  sourceExists: boolean
+  sourceRoot: string
+  added: string[]
+  modified: string[]
+  removed: string[]
+  totalChanges: number
+}
+function normalizeSourceDrift(raw: any): SourceDriftReport {
+  const added = Array.isArray(raw?.added) ? raw.added.map(String) : []
+  const modified = Array.isArray(raw?.modified) ? raw.modified.map(String) : []
+  const removed = Array.isArray(raw?.removed) ? raw.removed.map(String) : []
+  const status = raw?.status === 'drifted' || raw?.status === 'missing' || raw?.status === 'not_applicable' ? raw.status : 'clean'
+  return {
+    status,
+    changed: Boolean(raw?.changed),
+    sourceExists: Boolean(raw?.source_exists),
+    sourceRoot: typeof raw?.source_root === 'string' ? raw.source_root : '',
+    added,
+    modified,
+    removed,
+    totalChanges: Number.isFinite(raw?.total_changes) ? Number(raw.total_changes) : added.length + modified.length + removed.length,
+  }
+}
+function formatDriftFeedbackSummary(drift: SourceDriftReport): string {
+  const parts: string[] = []
+  if (drift.modified.length) parts.push(`修改 ${drift.modified.length} 项（${drift.modified.slice(0, 6).join('、')}${drift.modified.length > 6 ? ' 等' : ''}）`)
+  if (drift.added.length) parts.push(`新增 ${drift.added.length} 项（${drift.added.slice(0, 6).join('、')}${drift.added.length > 6 ? ' 等' : ''}）`)
+  if (drift.removed.length) parts.push(`删除 ${drift.removed.length} 项（${drift.removed.slice(0, 6).join('、')}${drift.removed.length > 6 ? ' 等' : ''}）`)
+  return parts.length ? `已同步本机最新源码（共 ${drift.totalChanges} 处变更：${parts.join('；')}），请基于最新源码与失败日志继续分析修复。` : ''
+}
 export interface DeliveryJob {
   id: string; name: string; slug: string; url: string; session: string
   reservationId?: string
@@ -45,6 +78,8 @@ export interface DeliveryJob {
   sourcePath?: string
   sourceSync?: SourceSyncRecord
   sourceSyncConflicts?: string[]
+  sourceSyncDisabled?: boolean
+  sourceDrift?: SourceDriftReport
   analysisSessionId?: string
   keepCurrentSession?: boolean
   deliveryMode?: 'initial' | 'update'
@@ -828,6 +863,7 @@ export class AppDelivery {
     const artifactHash = job.hashes ? fingerprint(job.hashes) : undefined
     const proposalHash = proposal ? fingerprint(proposal) : undefined
     const pendingSourceSync = Boolean(
+      !job.sourceSyncDisabled &&
       job.sourcePath &&
       (proposal?.changes?.length ?? 0) > 0 &&
       (!job.sourceSync || job.sourceSync.undone || (proposalHash && job.sourceSync.proposalHash !== proposalHash)),
@@ -1222,7 +1258,15 @@ export class AppDelivery {
     this.busy.add(id)
     try { return await fn() } finally { this.busy.delete(id) }
   }
-  async startAnalysis(id: string, feedback: string, expected: string, session?: string, options?: { mode?: 'analysis' | 'repair' | 'resume'; fromChat?: boolean; onChatReady?: () => void }) {
+  async checkSourceDrift(id: string, expected: string): Promise<SourceDriftReport> {
+    const scope = this.scope(expected)
+    const { root, job } = await this.open(scope.directory, id)
+    await this.assertCurrentDelivery(scope.directory, job)
+    const res = await worker({ action: 'check_source_drift', root }, scope.signal)
+    scope.assertCurrent()
+    return normalizeSourceDrift(res)
+  }
+  async startAnalysis(id: string, feedback: string, expected: string, session?: string, options?: { mode?: 'analysis' | 'repair' | 'resume'; fromChat?: boolean; onChatReady?: () => void; sourceSyncStrategy?: 'refresh' | 'snapshot_only' }) {
     const scope = this.scope(expected)
     const { root, job } = await this.open(scope.directory, id)
     await this.assertCurrentDelivery(scope.directory, job)
@@ -1271,6 +1315,21 @@ export class AppDelivery {
         if (evidence) this.recordFailureState(job, receipt.error_message || job.error || '应用部署失败', evidence.slice(-8000), job.version)
       }
       trimmedFeedback = feedback.slice(0, 20_000)
+      if (options?.sourceSyncStrategy === 'refresh') {
+        const refreshed = await worker({ action: 'refresh_staged_source', root }, scope.signal)
+        scope.assertCurrent()
+        job.sourceSyncDisabled = undefined
+        job.sourceDrift = undefined
+        const driftSummary = formatDriftFeedbackSummary(normalizeSourceDrift(refreshed.drift))
+        if (driftSummary) {
+          trimmedFeedback = (trimmedFeedback ? `${trimmedFeedback}\n${driftSummary}` : driftSummary).slice(0, 20_000)
+          job.events.push('已同步本机最新源码至隔离分析工作区')
+        }
+      } else if (options?.sourceSyncStrategy === 'snapshot_only') {
+        job.sourceSyncDisabled = true
+        job.sourceDrift = undefined
+        job.events.push('已锁定仅基于上次快照排查修复（本次不会写回本机源码目录）')
+      }
     } catch (error) {
       this.busy.delete(id)
       throw error
@@ -1763,7 +1822,7 @@ export class AppDelivery {
       ? '等待你在左侧会话回复' : '改造方案已通过校验')
     await this.save(root, job)
   }
-  async prepare(id: string, proposalHash: string, expected: string, options?: { forceOverwrite?: boolean; syncToSource?: boolean }) {
+  async prepare(id: string, proposalHash: string, expected: string, options?: { forceOverwrite?: boolean; syncToSource?: boolean; allowSourceDrift?: boolean }) {
     const scope = this.scope(expected)
     return this.exclusive(id, async () => {
       const { root, job } = await this.open(scope.directory, id)
@@ -1771,6 +1830,7 @@ export class AppDelivery {
       const retry = job.status === 'failed' && job.failureStage === 'preparation'
       const currentHash = job.proposal ? fingerprint(job.proposal) : undefined
       const pendingSync = Boolean(
+        !job.sourceSyncDisabled &&
         job.status === 'ready' &&
         job.sourcePath &&
         (job.proposal?.changes?.length ?? 0) > 0 &&
@@ -1790,6 +1850,7 @@ export class AppDelivery {
         undefined,
         options?.forceOverwrite === true,
         options?.syncToSource,
+        options?.allowSourceDrift === true,
       )
       return this.public(job, root)
     })
@@ -1816,13 +1877,15 @@ export class AppDelivery {
     })
   }
 
-  private async prepareJob(root: string, job: DeliveryJob, signal: AbortSignal, assertCurrent: () => void, expected: string, autoPrepared = false, confirmedConfigs?: AppDocument[], forceOverwrite = false, syncToSource?: boolean) {
+  private async prepareJob(root: string, job: DeliveryJob, signal: AbortSignal, assertCurrent: () => void, expected: string, autoPrepared = false, confirmedConfigs?: AppDocument[], forceOverwrite = false, syncToSource?: boolean, allowSourceDrift = false) {
     job.status = 'preparing'
     job.failureStage = undefined
     job.error = undefined
     job.sourceSyncConflicts = undefined
+    job.sourceDrift = undefined
     const hasLocalChanges = Boolean(job.sourcePath && (job.proposal?.changes?.length ?? 0) > 0)
-    const shouldSyncSource = Boolean(job.sourcePath) && (syncToSource ?? !(autoPrepared && hasLocalChanges))
+    const shouldSyncSource = !job.sourceSyncDisabled && Boolean(job.sourcePath) && (syncToSource ?? !(autoPrepared && hasLocalChanges))
+    const effectiveAllowDrift = allowSourceDrift || Boolean(job.sourceSyncDisabled)
     job.events.push(shouldSyncSource ? '正在同步改造至本机源码并生成定版交付包' : '正在生成并检查交付包')
     await this.save(root, job)
     try {
@@ -1847,6 +1910,8 @@ export class AppDelivery {
         feedback: job.feedbackHistory ?? '',
         sync_to_source: shouldSyncSource,
         force_overwrite: forceOverwrite,
+        check_source_drift: !autoPrepared && !effectiveAllowDrift,
+        allow_source_drift: effectiveAllowDrift,
       }, signal)
       signal.throwIfAborted(); assertCurrent()
       if (reusable) this.preparedProposals.delete(job.id)
@@ -1930,12 +1995,41 @@ export class AppDelivery {
       job.failureStage = 'preparation'
       const rawMsg = error instanceof Error ? error.message : String(error)
       const conflictPrefix = 'SOURCE_CONFLICT:'
+      const driftPrefix = 'SOURCE_DRIFT:'
+      const missingPrefix = 'SOURCE_MISSING:'
       if (rawMsg.includes(conflictPrefix)) {
         try {
           const parsed = JSON.parse(rawMsg.slice(rawMsg.indexOf(conflictPrefix) + conflictPrefix.length))
           const conflicts = Array.isArray(parsed?.conflicts) ? parsed.conflicts.map(String) : []
           job.sourceSyncConflicts = conflicts
           job.error = `本机源码目录中以下文件在分析期间已被修改：${conflicts.join('、')}。为避免覆盖你的改动，本次未自动写入；你可以确认覆盖后继续，或返回重新分析。`
+        } catch {
+          job.error = rawMsg
+        }
+      } else if (rawMsg.includes(driftPrefix)) {
+        try {
+          const parsed = JSON.parse(rawMsg.slice(rawMsg.indexOf(driftPrefix) + driftPrefix.length))
+          const drift = normalizeSourceDrift(parsed)
+          job.sourceDrift = drift
+          const sample = [...drift.modified, ...drift.added, ...drift.removed].slice(0, 6).join('、')
+          job.error = `本机源码目录在当前副本生成后发生了 ${drift.totalChanges} 处变更（${sample}${drift.totalChanges > 6 ? ' 等' : ''}）。为避免静默打包旧版本代码，已暂停打包；建议重新同步最新源码并分析，或确认仍按当前快照打包。`
+        } catch {
+          job.error = rawMsg
+        }
+      } else if (rawMsg.includes(missingPrefix)) {
+        try {
+          const parsed = JSON.parse(rawMsg.slice(rawMsg.indexOf(missingPrefix) + missingPrefix.length))
+          job.sourceDrift = {
+            status: 'missing',
+            changed: true,
+            sourceExists: false,
+            sourceRoot: typeof parsed?.source_root === 'string' ? parsed.source_root : (job.sourcePath ?? ''),
+            added: [],
+            modified: [],
+            removed: [],
+            totalChanges: 0,
+          }
+          job.error = `原源码目录已不存在或不可访问（${job.sourceDrift.sourceRoot}）。你可以选择仅基于已保存快照继续打包（不写回本机）。`
         } catch {
           job.error = rawMsg
         }

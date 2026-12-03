@@ -238,6 +238,12 @@ def sync_changes_to_live_source(
                 pass
         raise
 
+    staged_dir = root / "review/source"
+    if inv.get("staged_source") is True and staged_dir.is_dir():
+        for item in plan_items:
+            staged_target = d.relative(staged_dir, item["path"])
+            _atomic_write_text(staged_target, item["content"], item["executable"])
+
     _refresh_live_inventory(root, source_dir)
     return {
         "synced": True,
@@ -299,8 +305,97 @@ def undo_source_sync(root: Path, revision: str, *, force: bool = False) -> dict:
     manifest["undone"] = True
     manifest["undone_at"] = int(time.time() * 1000)
     d.save(manifest_path, manifest)
+    inv = load_json_if_exists(root / "review/inventory.json", {})
+    staged_dir = root / "review/source"
+    if isinstance(inv, dict) and inv.get("staged_source") is True and staged_dir.is_dir():
+        for entry in entries:
+            rel = entry["path"]
+            staged_target = d.relative(staged_dir, rel)
+            if entry.get("existed"):
+                bpath = d.relative(backup_files_dir, rel)
+                if bpath.is_file():
+                    staged_target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(bpath, staged_target)
+                    staged_target.chmod(0o700 if (bpath.stat().st_mode & 0o111) else 0o600)
+            elif staged_target.is_file() and not staged_target.is_symlink():
+                staged_target.unlink()
+
     _refresh_live_inventory(root, source_dir)
     return {"undone": True, "revision": revision, "restored": restored, "removed": removed}
+
+
+def compute_source_drift(root: Path) -> dict:
+    inv = load_json_if_exists(root / "review/inventory.json", {})
+    if not isinstance(inv, dict) or inv.get("source_type") != "live-directory" or not isinstance(inv.get("source_root"), str) or not inv["source_root"]:
+        return {
+            "status": "not_applicable",
+            "changed": False,
+            "source_exists": False,
+            "source_root": "",
+            "added": [],
+            "modified": [],
+            "removed": [],
+            "total_changes": 0,
+        }
+    source = Path(inv["source_root"]).resolve()
+    if not source.is_dir() or source.is_symlink():
+        return {
+            "status": "missing",
+            "changed": True,
+            "source_exists": False,
+            "source_root": str(source),
+            "added": [],
+            "modified": [],
+            "removed": [],
+            "total_changes": 0,
+        }
+    live_files, _, _ = d.inspect_clean_live_directory(source)
+    baseline_map = {
+        item["path"]: item
+        for item in (inv.get("files") or [])
+        if isinstance(item, dict) and isinstance(item.get("path"), str)
+    }
+    live_map = {
+        item["path"]: item
+        for item in live_files
+        if isinstance(item, dict) and isinstance(item.get("path"), str)
+    }
+    added = sorted(path for path in live_map if path not in baseline_map)
+    removed = sorted(path for path in baseline_map if path not in live_map)
+    modified = []
+    staged_dir = root / "review/source"
+    for path in sorted(path for path in live_map if path in baseline_map):
+        base_item = baseline_map[path]
+        live_item = live_map[path]
+        if base_item.get("bytes") != live_item.get("bytes"):
+            modified.append(path)
+            continue
+        base_sha = base_item.get("sha256")
+        live_sha = live_item.get("sha256")
+        if base_sha and live_sha:
+            if base_sha != live_sha:
+                modified.append(path)
+        elif inv.get("staged_source") is True and staged_dir.is_dir():
+            staged_file = staged_dir / path
+            live_file = source / path
+            if staged_file.is_file() and live_file.is_file():
+                try:
+                    if d.sha(staged_file.read_bytes()) != d.sha(live_file.read_bytes()):
+                        modified.append(path)
+                except OSError:
+                    modified.append(path)
+    total_changes = len(added) + len(modified) + len(removed)
+    changed = total_changes > 0
+    return {
+        "status": "drifted" if changed else "clean",
+        "changed": changed,
+        "source_exists": True,
+        "source_root": str(source),
+        "added": added,
+        "modified": modified,
+        "removed": removed,
+        "total_changes": total_changes,
+    }
 
 
 def validate_file_change(source: Path, change: dict, dockerfile_only=False):
@@ -884,7 +979,8 @@ def resolve_and_enrich_proposal(
 
 def apply_plan(root, proposal, target, *, repair=False, failed_revision="", failure_feedback="", expected_port=None,
                revision_count=1, feedback_text="", admin_reply=None, previous_skill_markdown="", reuse_source_admin=False,
-               dockerfile_only=False, revision="", sync_to_source=False, force_overwrite=False):
+               dockerfile_only=False, revision="", sync_to_source=False, force_overwrite=False,
+               check_source_drift=False, allow_source_drift=False):
     original = root / "review"
     source_dir, is_live = resolve_source_dir(root)
     if not is_live:
@@ -909,6 +1005,36 @@ def apply_plan(root, proposal, target, *, repair=False, failed_revision="", fail
     skill_delivery = proposal.get("delivery_format") == 1
     sync_requested = bool(is_live and sync_to_source and revision and proposal.get("changes"))
     sync_target = resolve_sync_target_dir(root) or source_dir
+    if is_live and not skill_delivery and check_source_drift and not allow_source_drift:
+        inv = load_json_if_exists(root / "review/inventory.json", {})
+        if isinstance(inv, dict) and inv.get("staged_source") is True:
+            drift = compute_source_drift(root)
+            if drift["status"] == "missing" and sync_to_source:
+                raise ValueError("SOURCE_MISSING:" + json.dumps({"source_root": drift["source_root"]}, ensure_ascii=False))
+            change_paths = {
+                c["path"]
+                for c in (proposal.get("changes") or [])
+                if isinstance(c, dict) and isinstance(c.get("path"), str)
+            }
+            has_proposal_conflict = sync_requested and not force_overwrite and any(
+                p in change_paths for p in (drift["modified"] + drift["removed"])
+            )
+            if not has_proposal_conflict:
+                non_change_added = [p for p in drift["added"] if p not in change_paths]
+                non_change_modified = [p for p in drift["modified"] if p not in change_paths]
+                non_change_removed = [p for p in drift["removed"] if p not in change_paths]
+                non_change_total = len(non_change_added) + len(non_change_modified) + len(non_change_removed)
+                if non_change_total > 0:
+                    raise ValueError("SOURCE_DRIFT:" + json.dumps({
+                        "status": "drifted",
+                        "changed": True,
+                        "source_exists": True,
+                        "source_root": drift["source_root"],
+                        "added": non_change_added,
+                        "modified": non_change_modified,
+                        "removed": non_change_removed,
+                        "total_changes": non_change_total,
+                    }, ensure_ascii=False))
     if is_live:
         scope = {}
         if skill_delivery:
@@ -1556,6 +1682,13 @@ def main(body):
             "diffs": pre_sync_diffs,
             "has_original_keys": has_orig,
         }
+    if action == "check_source_drift":
+        return compute_source_drift(root)
+    if action == "refresh_staged_source":
+        drift = compute_source_drift(root)
+        d.require(drift["source_exists"], f"本机源码目录不存在或不可访问：{drift['source_root']}")
+        refresh_res = d.refresh_staged_directory(root / "review", Path(drift["source_root"]))
+        return {"refreshed": True, "drift": drift, **refresh_res}
     if action == "bundle":
         # Each revision has a fresh immutable destination. Failed revisions are never published.
         dest = root / body["revision"]
@@ -1579,6 +1712,8 @@ def main(body):
             revision=body["revision"],
             sync_to_source=body.get("sync_to_source", True) is not False,
             force_overwrite=body.get("force_overwrite") is True,
+            check_source_drift=body.get("check_source_drift") is True,
+            allow_source_drift=body.get("allow_source_drift") is True,
         )
         result = d.bundle_work(dest / "approved", dest / "bundle", login,
                                delivery_plan=proposal if proposal.get("delivery_format") == 1 else None)

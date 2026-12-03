@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react'
-import type { AppDeliveryJob, OpcApi } from './api.ts'
+import type { AppDeliveryJob, OpcApi, SourceDriftReport } from './api.ts'
 import { AppDiscoveryReport } from './AppDiscoveryReport.tsx'
 import { AppIcon, type AppIconName } from './AppIcon.tsx'
 import { translate, useI18n, type ClientLocale } from './i18n.tsx'
 import { NoticeModal } from './NoticeModal.tsx'
+import { SourceDriftModal } from './SourceDriftModal.tsx'
 import { SourceSyncConfirmModal } from './SourceSyncConfirmModal.tsx'
 
 type DimensionMeta = {
@@ -213,6 +214,7 @@ export function AppDeliveryReview({
   const [savingInputs, setSavingInputs] = useState(false)
   const [inputResult, setInputResult] = useState('')
   const [syncModalOpen, setSyncModalOpen] = useState(false)
+  const [driftModal, setDriftModal] = useState<{ drift: SourceDriftReport; mode: 'resume' | 'repair' | 'analysis' } | null>(null)
   const [syncModalError, setSyncModalError] = useState('')
   const [syncModalConflicts, setSyncModalConflicts] = useState<string[]>([])
   useEffect(() => {
@@ -302,15 +304,27 @@ export function AppDeliveryReview({
   }
   const chatActive = Boolean(job?.analysisChatActive && job.analysisSessionId)
 
-  const resumeAnalysis = async () => {
+  const executeAnalyzeWithStrategy = async (
+    mode: 'resume' | 'repair' | 'analysis',
+    sourceSyncStrategy?: 'refresh' | 'snapshot_only',
+  ) => {
     if (!api.appAnalyzeWithMode || running || inFlight.current) return
     const navigate = beginAnalysisNavigation?.()
     inFlight.current = true
     setBusy(true)
     setError('')
     try {
-      const raw = await api.appAnalyzeWithMode(jobId, '', sessionId, 'resume', contextId)
+      const raw = sourceSyncStrategy && api.appAnalyzeWithOptions
+        ? await api.appAnalyzeWithOptions(
+            jobId,
+            '',
+            sessionId,
+            JSON.stringify({ mode, sourceSyncStrategy }),
+            contextId,
+          )
+        : await api.appAnalyzeWithMode(jobId, '', sessionId, mode, contextId)
       const result = JSON.parse(raw) as AppDeliveryJob
+      setDriftModal(null)
       accept(result)
       navigate?.(result)
       onInvalidate?.()
@@ -324,15 +338,48 @@ export function AppDeliveryReview({
     }
   }
 
-  const prepare = async (forceOverwrite = false) => {
+  const resumeAnalysis = async () => {
+    if (!api.appAnalyzeWithMode || running || inFlight.current) return
+    if (job?.sourcePath && !job.sourceSyncDisabled && api.appCheckSourceDrift && api.appAnalyzeWithOptions) {
+      inFlight.current = true
+      setBusy(true)
+      setError('')
+      try {
+        const drift = JSON.parse(await api.appCheckSourceDrift(jobId, contextId)) as SourceDriftReport
+        if (drift && (drift.status === 'drifted' || drift.status === 'missing')) {
+          setDriftModal({ drift, mode: 'resume' })
+          return
+        }
+      } catch {
+      } finally {
+        inFlight.current = false
+        setBusy(false)
+      }
+    }
+    await executeAnalyzeWithStrategy('resume')
+  }
+
+  const prepare = async (
+    forceOverwrite = false,
+    extraOptions?: { allowSourceDrift?: boolean; syncToSource?: boolean },
+  ) => {
     const pHash = currentRef.current?.proposalHash
     if (!pHash || inFlight.current) return
     inFlight.current = true
     setBusy(true)
     setError('')
     try {
-      const raw = forceOverwrite && api.appPrepareWithOptions
-        ? await api.appPrepareWithOptions(jobId, pHash, JSON.stringify({ forceOverwrite: true }), contextId)
+      const hasOptions = forceOverwrite || extraOptions !== undefined
+      const raw = hasOptions && api.appPrepareWithOptions
+        ? await api.appPrepareWithOptions(
+            jobId,
+            pHash,
+            JSON.stringify({
+              ...(forceOverwrite ? { forceOverwrite: true } : {}),
+              ...(extraOptions ?? {}),
+            }),
+            contextId,
+          )
         : await api.appPrepare(jobId, pHash, contextId)
       const result = JSON.parse(raw) as AppDeliveryJob
       accept(result)
@@ -370,6 +417,11 @@ export function AppDeliveryReview({
       } else if (result.sourceSyncConflicts?.length) {
         setSyncModalConflicts(result.sourceSyncConflicts)
         setSyncModalError(result.error || '')
+      } else if (result.sourceDrift) {
+        setSyncModalOpen(false)
+        setSyncModalConflicts([])
+        setSyncModalError('')
+        setError(result.error || '')
       } else {
         setSyncModalError(result.error || t("apps.review.deliveryBundlePreparationIncomplete"))
       }
@@ -706,7 +758,36 @@ export function AppDeliveryReview({
                     覆盖本地冲突文件并继续
                   </button>
                 )}
-                {(job?.status === 'review' || job?.failureStage === 'preparation') && !questions.length && (
+                {job?.failureStage === 'preparation' && job?.sourceDrift && !questions.length && (
+                  <>
+                    {job.sourceDrift.status !== 'missing' && api.appAnalyzeWithOptions && (
+                      <button
+                        type="button"
+                        className="oa-btn oa-btn-sm oa-btn-primary"
+                        disabled={running}
+                        onClick={() => void executeAnalyzeWithStrategy(job.failedRevision ? 'repair' : 'analysis', 'refresh')}
+                      >
+                        同步本机最新源码并重新分析
+                      </button>
+                    )}
+                    {api.appPrepareWithOptions && (
+                      <button
+                        type="button"
+                        className={`oa-btn oa-btn-sm${job.sourceDrift.status === 'missing' ? ' oa-btn-primary' : ''}`}
+                        disabled={running}
+                        onClick={() =>
+                          void prepare(false, {
+                            allowSourceDrift: true,
+                            syncToSource: !job.sourceSyncDisabled && job.sourceDrift?.status !== 'missing',
+                          })
+                        }
+                      >
+                        仍按本次快照打包（不覆盖已改文件）
+                      </button>
+                    )}
+                  </>
+                )}
+                {(job?.status === 'review' || job?.failureStage === 'preparation') && !questions.length && !job?.sourceDrift && (
                   <button type="button" className={`oa-btn oa-btn-sm${job?.sourceSyncConflicts?.length ? '' : ' oa-btn-primary'}`} disabled={running} onClick={() => void prepare(false)}>
                     {t("apps.review.retryPreparation")}
                   </button>
@@ -785,6 +866,21 @@ export function AppDeliveryReview({
                       )}
                     </div>
                   </div>
+                  {job?.sourceSyncDisabled && job.sourcePath && (
+                    <div
+                      style={{
+                        marginTop: 8,
+                        padding: '7px 10px',
+                        borderRadius: 8,
+                        background: '#fffbeb',
+                        border: '1px solid #fde68a',
+                        color: '#92400e',
+                        fontSize: 12,
+                      }}
+                    >
+                      当前处于仅快照排查模式，本次改造不会写回本机源码目录。
+                    </div>
+                  )}
                   {job?.pendingSourceSync && job.sourcePath && (plan?.changes?.length ?? 0) > 0 && (
                     <div
                       style={{
@@ -896,6 +992,18 @@ export function AppDeliveryReview({
           setSyncModalConflicts([])
         }}
         onConfirm={force => void confirmSourceSync(force)}
+      />
+
+      <SourceDriftModal
+        open={Boolean(driftModal)}
+        drift={driftModal?.drift ?? null}
+        busy={busy}
+        error={error}
+        onCancel={() => setDriftModal(null)}
+        onConfirm={strategy => {
+          if (!driftModal) return
+          void executeAnalyzeWithStrategy(driftModal.mode, strategy)
+        }}
       />
     </section>
   )

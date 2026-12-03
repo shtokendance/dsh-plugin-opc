@@ -84,6 +84,8 @@ function registerPanels(ctx: Context): void {
     appCreate: (...args) => unwrap(wire.appCreate(...args)),
     appAnalyze: (...args) => unwrap(wire.appAnalyze(...args)),
     appAnalyzeWithMode: (...args) => unwrap(wire.appAnalyzeWithMode!(...args)),
+    appCheckSourceDrift: (...args) => unwrap(wire.appCheckSourceDrift!(...args)),
+    appAnalyzeWithOptions: (...args) => unwrap(wire.appAnalyzeWithOptions!(...args)),
     appPrepare: (...args) => unwrap(wire.appPrepare(...args)),
     appCancelAnalysis: (...args) => unwrap(wire.appCancelAnalysis!(...args)),
     appConfigDraft: (...args) => unwrap(wire.appConfigDraft!(...args)),

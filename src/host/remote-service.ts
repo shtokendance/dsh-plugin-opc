@@ -216,6 +216,19 @@ export class OpcRemoteService extends TypertRemoteService {
     return JSON.stringify(await this.delivery.startAnalysis(id, feedback, expectedContextId, sessionId, { mode: parsedMode }))
   }
   @Remote
+  async appCheckSourceDrift(id: string, expectedContextId: string): Promise<string> {
+    return JSON.stringify(await this.delivery.checkSourceDrift(id, expectedContextId))
+  }
+  @Remote
+  async appAnalyzeWithOptions(id: string, feedback: string, sessionId: string, optionsJson: string, expectedContextId: string): Promise<string> {
+    const parsed = optionsJson ? JSON.parse(optionsJson) : {}
+    const mode = parsed?.mode === 'resume' ? 'resume' : parsed?.mode === 'repair' ? 'repair' : 'analysis'
+    const sourceSyncStrategy = parsed?.sourceSyncStrategy === 'refresh' || parsed?.sourceSyncStrategy === 'snapshot_only'
+      ? parsed.sourceSyncStrategy
+      : undefined
+    return JSON.stringify(await this.delivery.startAnalysis(id, feedback, expectedContextId, sessionId, { mode, sourceSyncStrategy }))
+  }
+  @Remote
   async appPrepare(id: string, proposalHash: string, expectedContextId: string): Promise<string> { return JSON.stringify(await this.delivery.prepare(id, proposalHash, expectedContextId)) }
   @Remote
   async appPrepareWithOptions(id: string, proposalHash: string, optionsJson: string, expectedContextId: string): Promise<string> {
