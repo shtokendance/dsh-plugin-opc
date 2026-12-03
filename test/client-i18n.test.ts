@@ -66,7 +66,7 @@ test('all registered locale dictionaries share identical key sets and non-empty 
 })
 
 test('all registered locale dictionaries preserve identical placeholder variables per key', () => {
-  const LITERAL_BRACE_KEYS = new Set<MessageKey>(['settings.subdomainExample'])
+  const LITERAL_BRACE_KEYS = new Set<MessageKey>()
   const base = LOCALE_MESSAGES.zh
   const keys = Object.keys(base) as MessageKey[]
 
