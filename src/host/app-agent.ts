@@ -15,6 +15,7 @@ import {
   AnalysisBudget,
   createDeliveryToolGuard,
   hasUsableSessionCwd,
+  isMissingSessionResumeError,
   resolveFreshAgentOptions,
   resolvePersistentSessionCwd,
   scheduleAnalysisInject,
@@ -269,8 +270,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
           if (hasUsableSessionCwd(resumed.agent)) return resumed
           await resumed.dispose().catch(() => {})
         } catch (error) {
-          const message = error instanceof Error ? error.message : String(error)
-          if (!/working-directory|directory does not exist|ENOENT/i.test(message)) throw error
+          if (!isMissingSessionResumeError(error)) throw error
         }
       }
       return createFresh()

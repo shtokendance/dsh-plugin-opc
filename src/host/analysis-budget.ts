@@ -145,6 +145,11 @@ export function hasUsableSessionCwd(
   return dirExists(cwd)
 }
 
+export function isMissingSessionResumeError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return /working-directory|directory does not exist|ENOENT|not found|no such|missing/i.test(message)
+}
+
 export function resolvePersistentSessionCwd(root?: string): string | undefined {
   if (!root) return undefined
   return dirname(root)

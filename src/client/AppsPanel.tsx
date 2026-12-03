@@ -1650,6 +1650,7 @@ export function AppsPanel({
         previousJobId: fallbackJob.id,
         source: fallbackJob.sourcePath,
         keepCurrentSession: false,
+        reusePreviousSession: true,
         ...(repairModelSelection ? { modelSelection: repairModelSelection } : {}),
       }), sessionId, contextId)
       const created = parseJson<AppDeliveryJob>(rawJob, {} as AppDeliveryJob)

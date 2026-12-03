@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { DELIVERY_DRAFT_RETENTION_MS, DELIVERY_SESSION_IDLE_MS, isDeliveryConversationId } from '../delivery-conversation.ts'
 import { followsDeploymentAttempt, isBuildTimeout, type DeploymentAttemptProgress } from '../deployment-attempt.ts'
+import { detectRuntimeLogFailure } from '../runtime-log-failure.ts'
 import type { OpcCore } from './core.ts'
 import { identityHash } from './context.ts'
 import { DEFAULT_APP_DOMAIN_ROOT } from './opc-config.ts'
@@ -1109,7 +1110,14 @@ export class AppDelivery {
       feedbackHistory: previous?.feedbackHistory,
       conversation: previous?.conversation?.filter(message => message.role === 'user'),
       session,
-      ...(input.keepCurrentSession === true ? { keepCurrentSession: true, analysisSessionId: session, analysisSessions: [session] } : {}),
+      ...(input.keepCurrentSession === true
+        ? { keepCurrentSession: true, analysisSessionId: session, analysisSessions: [session] }
+        : input.reusePreviousSession === true && previous?.analysisSessionId
+          ? {
+              analysisSessionId: previous.analysisSessionId,
+              analysisSessions: [...new Set([...(previous.analysisSessions ?? []), previous.analysisSessionId])],
+            }
+          : {}),
       status: 'importing',
       events: [reusedSource ? '正在复用历史发布版本源码副本' : '正在扫描本机源码目录'],
     }
@@ -1282,9 +1290,14 @@ export class AppDelivery {
     const waitingForReply = resume && job.status === 'review' && analysisQuestions(job.proposal).length > 0
     const editing = options?.fromChat && ['review', 'ready'].includes(job.status)
     if (resume && ((!waitingForReply && !editing && !['failed', 'cancelled'].includes(job.status)) || feedback.trim())) throw new Error('只能继续已暂停的应用准备')
-    const shouldOpenNewSession = job.sessionPaused || (!options?.fromChat && this.isIdleLocalDraft(job) &&
-      Date.now() - (job.activityAt ?? Date.now()) >= DELIVERY_SESSION_IDLE_MS)
+    const shouldOpenNewSession = options?.mode !== 'repair' && (
+      job.sessionPaused || (!options?.fromChat && this.isIdleLocalDraft(job) &&
+        Date.now() - (job.activityAt ?? Date.now()) >= DELIVERY_SESSION_IDLE_MS)
+    )
     this.busy.add(id)
+    if (options?.mode === 'repair') {
+      job.sessionPaused = undefined
+    }
     if (shouldOpenNewSession) {
       job.sessionPaused = undefined
       job.keepCurrentSession = false
@@ -2661,6 +2674,31 @@ export class AppDelivery {
     }
     if (job.configFingerprint && job.configFingerprint !== remote.config_fingerprint) {
       throw new Error('运行配置已变化，请通过应用更新向导确认并重新部署。')
+    }
+    if (job.deploymentCheck === 'domain') {
+      let runtimeLogs = typeof receipt.runtime_logs === 'string' ? receipt.runtime_logs : ''
+      if (!runtimeLogs.trim()) {
+        const logsRes = await this.platform(`/${job.slug}/logs`, expected).catch(() => undefined)
+        runtimeLogs = typeof logsRes?.runtime_logs === 'string'
+          ? logsRes.runtime_logs
+          : typeof logsRes?.logs === 'string'
+            ? logsRes.logs
+            : typeof logsRes?.content === 'string'
+              ? logsRes.content
+              : ''
+      }
+      const crashMessage = detectRuntimeLogFailure(runtimeLogs)
+      if (crashMessage) {
+        this.recordFailureState(
+          job,
+          crashMessage,
+          runtimeLogs.slice(-8000),
+          receipt.published_version ?? job.version,
+          'deployment',
+        )
+        await this.save(root, job)
+        return
+      }
     }
     await this.applyPublishReceipt(scope.directory, root, job, receipt)
     await this.demoteOtherJobsForSlug(scope.directory, job.slug, job.id)
