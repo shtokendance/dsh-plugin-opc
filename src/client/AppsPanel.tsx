@@ -17,6 +17,7 @@ import type {
 import { AppDeleteModal } from './AppDeleteModal.tsx'
 import { AppDeliveryArtifacts } from './AppDeliveryArtifacts.tsx'
 import { DeletedAppBackupsView } from './DeletedAppBackupsView.tsx'
+import { buildDetailRepairFeedback } from './detail-repair.ts'
 import { getIntlLocale, useI18n, translate, type ClientLocale } from './i18n.tsx'
 import { NoticeModal } from './NoticeModal.tsx'
 import {
@@ -600,6 +601,7 @@ export function AppsPanel({
   const [wizardBusy, setWizardBusy] = useState(false)
   const [wizardError, setWizardError] = useState<string | null>(null)
   const [wizardNotice, setWizardNotice] = useState<string | null>(null)
+  const [pendingRepairFeedback, setPendingRepairFeedback] = useState('')
   const [startupRecheck, setStartupRecheck] = useState<{ key: string; pending?: boolean; message?: string; error?: boolean }>()
   const [attemptRecheck, setAttemptRecheck] = useState<{ key: string; pending?: boolean; message?: string; error?: boolean }>()
 
@@ -1152,12 +1154,13 @@ export function AppsPanel({
 
   // Start New App or Upgrade Wizard
   const startWizardNew = useCallback(
-    (upgradeApp?: DeployedApp, prevJob?: AppDeliveryJob, reuseSource = false) => {
+    (upgradeApp?: DeployedApp, prevJob?: AppDeliveryJob, reuseSource = false, repairFeedback = '') => {
       setViewMode('wizard')
       setWizardStep(1)
       setWizardJob(null)
       setWizardError(null)
-      setWizardNotice(null)
+      setWizardNotice(repairFeedback ? '已载入本次应用异常日志，确认源码目录后将直接进入 AI 分析修复。' : null)
+      setPendingRepairFeedback(repairFeedback)
       setUpgradeTarget(upgradeApp ?? null)
       setPreviousJobId(prevJob?.id)
       setSelectedProvider('')
@@ -1322,9 +1325,12 @@ export function AppsPanel({
       void loadWorkspaceData(true)
 
       // Kick off analysis immediately in background so Step 2 displays live progress
+      const initialFeedback = pendingRepairFeedback
+      const initialMode = initialFeedback ? 'repair' : 'analysis'
+      if (initialFeedback) setPendingRepairFeedback('')
       const analyzePromise = api.appAnalyzeWithMode
-        ? api.appAnalyzeWithMode(created.id, '', sessionId, 'analysis', contextId)
-        : api.appAnalyze(created.id, '', sessionId, contextId)
+        ? api.appAnalyzeWithMode(created.id, initialFeedback, sessionId, initialMode, contextId)
+        : api.appAnalyze(created.id, initialFeedback, sessionId, contextId)
       void analyzePromise
         .then(updatedRaw => {
           const updated = parseJson<AppDeliveryJob | null>(updatedRaw, null)
@@ -1573,6 +1579,58 @@ export function AppsPanel({
       navigate?.(updated)
     } catch (error) {
       setWizardError(readErrorMessage(error, '启动修复分析失败'))
+    } finally {
+      setWizardBusy(false)
+    }
+  }
+
+  const handleRepairFromDetail = async (app: DeployedApp, existingRepairJob?: AppDeliveryJob, fallbackJob?: AppDeliveryJob) => {
+    if (existingRepairJob) {
+      await handleLaunchRepair(existingRepairJob)
+      return
+    }
+    const feedback = buildDetailRepairFeedback({
+      failure: detailLogsData.failure || app.error_message,
+      runtimeLog: detailLogsData.runtime,
+      buildLog: detailLogsData.build,
+    })
+    if (!fallbackJob?.sourcePath || wizardBusy) {
+      startWizardNew(app, fallbackJob, false, feedback)
+      return
+    }
+    const navigate = beginAnalysisNavigation()
+    setWizardBusy(true)
+    setWizardError(null)
+    try {
+      const rawJob = await api.appCreate(JSON.stringify({
+        name: app.name,
+        slug: app.slug,
+        description: app.description ?? '',
+        upgrade: !(app.current_version === 0 && app.status === 'failed'),
+        previousJobId: fallbackJob.id,
+        source: fallbackJob.sourcePath,
+        keepCurrentSession: false,
+      }), sessionId, contextId)
+      const created = parseJson<AppDeliveryJob>(rawJob, {} as AppDeliveryJob)
+      if (!created?.id || created.status === 'failed') {
+        throw new Error(created?.error || '创建修复任务失败')
+      }
+      setDetailHealthCheck(null)
+      setViewMode('wizard')
+      setWizardJob(created)
+      setWizardStep(2)
+      void loadWorkspaceData(true)
+      const raw = api.appAnalyzeWithMode
+        ? await api.appAnalyzeWithMode(created.id, feedback, sessionId, 'repair', contextId)
+        : await api.appAnalyze(created.id, feedback, sessionId, contextId)
+      const updated = parseJson<AppDeliveryJob | null>(raw, null)
+      if (updated) {
+        setWizardJob(updated)
+        navigate?.(updated)
+      }
+      void loadWorkspaceData(true)
+    } catch {
+      startWizardNew(app, fallbackJob, false, feedback)
     } finally {
       setWizardBusy(false)
     }
@@ -3316,8 +3374,8 @@ export function AppsPanel({
                 <button type="button" className="oa-btn oa-btn-xs" onClick={() => void refreshDetailLogs(true)}>
                   {t("apps.viewLogs")}
                 </button>
-                {repairJob && (
-                  <button type="button" className="oa-btn oa-btn-xs oa-btn-primary" disabled={wizardBusy} onClick={() => void handleLaunchRepair(repairJob)}>
+                {!readOnly && (
+                  <button type="button" className="oa-btn oa-btn-xs oa-btn-primary" disabled={wizardBusy} onClick={() => void handleRepairFromDetail(detailApp, repairJob, matchingJob)}>
                     {t("apps.letAiDiagnoseAndFix")}
                   </button>
                 )}

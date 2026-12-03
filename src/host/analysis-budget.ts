@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs'
+import { dirname } from 'node:path'
+
 export const ANALYSIS_TIMEOUT_MS = 15 * 60_000
 export const ANALYSIS_PROGRESS_EXTENSION_MS = 8 * 60_000
 export const ANALYSIS_MAX_TIMEOUT_MS = 30 * 60_000
@@ -131,4 +134,18 @@ export function createDeliveryToolGuard(
     const names = [...allowed].join('、')
     return `当前处于 OPC 应用部署/更新阶段，禁止执行 ${exec.name}。请仅使用本阶段允许的交付工具（${names}）。`
   }
+}
+
+export function hasUsableSessionCwd(
+  agent: { session?: { header?: { cwd?: string }; meta?: { cwd?: string } } } | undefined,
+  dirExists: (path: string) => boolean = existsSync,
+): boolean {
+  const cwd = agent?.session?.header?.cwd ?? agent?.session?.meta?.cwd
+  if (!cwd) return true
+  return dirExists(cwd)
+}
+
+export function resolvePersistentSessionCwd(root?: string): string | undefined {
+  if (!root) return undefined
+  return dirname(root)
 }
