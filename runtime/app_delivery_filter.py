@@ -255,3 +255,73 @@ def filter_analysis_files(files: list[dict], source_dir: Path | None, excluded_d
         "suggested_build_exclude": sorted(suggested_excludes)[:40],
     }
     return kept, summary
+
+
+MAX_CODE_FILE_BYTES = 2 * 1024 * 1024
+MAX_ASSET_FILE_BYTES = 10 * 1024 * 1024
+MAX_DATA_FILE_BYTES = 50 * 1024 * 1024
+MAX_PREBUILT_FILE_BYTES = 200 * 1024 * 1024
+MAX_PREBUILT_FILE_COUNT = 2
+MAX_DIR_FILES = 1000
+MAX_TOTAL_FILES = 2500
+MAX_TOTAL_BYTES = 100 * 1024 * 1024
+MAX_TOTAL_BYTES_WITH_PREBUILT = 250 * 1024 * 1024
+
+ASSET_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".pdf", ".woff", ".woff2", ".ttf", ".otf", ".eot"}
+DATA_SUFFIXES = {".db", ".sqlite", ".sqlite3", ".sql", ".json", ".csv", ".jsonl", ".xml"}
+PREBUILT_SUFFIXES = {".jar", ".war"}
+
+
+def _format_mb(size: int) -> str:
+    return f"{size / (1024 * 1024):.1f} MB"
+
+
+def validate_clean_source_limits(kept_files: list[dict]) -> None:
+    oversized: list[tuple[int, str, int]] = []
+    prebuilt_files: list[str] = []
+    dir_counts: dict[str, int] = {}
+    total_bytes = 0
+
+    for item in kept_files:
+        rel = item["path"]
+        size = int(item.get("bytes", 0))
+        total_bytes += size
+        suffix = PurePosixPath(rel).suffix.lower()
+        if suffix in PREBUILT_SUFFIXES:
+            limit = MAX_PREBUILT_FILE_BYTES
+            prebuilt_files.append(rel)
+        elif suffix in DATA_SUFFIXES:
+            limit = MAX_DATA_FILE_BYTES
+        elif suffix in ASSET_SUFFIXES:
+            limit = MAX_ASSET_FILE_BYTES
+        else:
+            limit = MAX_CODE_FILE_BYTES
+        if size > limit:
+            oversized.append((size, rel, limit))
+        parts = PurePosixPath(rel).parts
+        for idx in range(1, len(parts)):
+            dpath = "/".join(parts[:idx])
+            dir_counts[dpath] = dir_counts.get(dpath, 0) + 1
+
+    violations: list[str] = []
+    if oversized:
+        oversized.sort(reverse=True)
+        top_files = "、".join(f"{rel} ({_format_mb(sz)}，上限 {_format_mb(lim)})" for sz, rel, lim in oversized[:5])
+        violations.append(f"存在超大单文件：{top_files}")
+    if len(prebuilt_files) > MAX_PREBUILT_FILE_COUNT:
+        violations.append(f"预构建包数量过多（{len(prebuilt_files)} 个，上限 {MAX_PREBUILT_FILE_COUNT} 个）：{'、'.join(prebuilt_files[:5])}")
+    full_dirs = sorted(((cnt, dpath) for dpath, cnt in dir_counts.items() if cnt > MAX_DIR_FILES), reverse=True)
+    if full_dirs:
+        top_dirs = "、".join(f"{dpath}/ ({cnt} 个文件，上限 {MAX_DIR_FILES})" for cnt, dpath in full_dirs[:5])
+        violations.append(f"单目录文件数超限：{top_dirs}")
+    if len(kept_files) > MAX_TOTAL_FILES:
+        violations.append(f"清洗后总文件数过多（{len(kept_files)} 个，上限 {MAX_TOTAL_FILES} 个）")
+    total_limit = MAX_TOTAL_BYTES_WITH_PREBUILT if prebuilt_files else MAX_TOTAL_BYTES
+    if total_bytes > total_limit:
+        violations.append(f"清洗后源码总大小超限（{_format_mb(total_bytes)}，上限 {_format_mb(total_limit)}）")
+
+    if violations:
+        raise ValueError(
+            "源码目录体检未通过：" + "；".join(violations) +
+            "。请将无关大文件、运行数据、缓存或备份加入 .gitignore 或移出源码目录后重试。"
+        )

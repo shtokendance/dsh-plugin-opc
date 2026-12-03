@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
@@ -78,10 +78,13 @@ test('source_overview, inventory, and scan_routes_and_pages ignore hidden dirs, 
       assert.ok(!paths.includes(noise), `expected noise file to be filtered: ${noise}`)
     }
 
-    const fullInv = await worker({ action: 'inventory', root, start: 1, include_ignored: true })
-    const fullPaths = (fullInv.files as { path: string }[]).map(f => f.path)
-    assert.ok(fullPaths.includes('workbench-backups/2026-12-01/server.cjs'))
-    assert.ok(fullPaths.includes('logs/runtime.log'))
+    assert.equal(await readFile(join(root, 'review', 'source', 'server.cjs'), 'utf8'),
+      'const http = require("http");\napp.get("/api/orders", (req, res) => res.json([]));\n')
+    await assert.rejects(readFile(join(root, 'review', 'source', 'workbench-backups', '2026-12-01', 'server.cjs')), { code: 'ENOENT' })
+    await assert.rejects(readFile(join(root, 'review', 'source', 'data', 'browser-profile', 'Cache', 'f_00001')), { code: 'ENOENT' })
+    await assert.rejects(readFile(join(root, 'review', 'source', '.tools', 'helper.cjs')), { code: 'ENOENT' })
+    await assert.rejects(readFile(join(root, 'review', 'source', 'logs', 'runtime.log')), { code: 'ENOENT' })
+    await assert.rejects(readFile(join(root, 'review', 'source', 'demo.mp4')), { code: 'ENOENT' })
 
     const envRead = await worker({ action: 'read', root, path: '.env', values_visible: true })
     assert.match(String(envRead.text), /APP_SECRET/)
@@ -97,7 +100,7 @@ test('source_overview, inventory, and scan_routes_and_pages ignore hidden dirs, 
   }
 })
 
-test('bundle automatically excludes gitignored noise inside directory build_context even without build_exclude while allowing explicit files', async () => {
+test('bundle automatically excludes gitignored noise inside directory build_context even without build_exclude', async () => {
   const home = await mkdtemp(join(tmpdir(), 'opc-filter-bundle-'))
   try {
     const source = join(home, 'source')
@@ -134,7 +137,7 @@ test('bundle automatically excludes gitignored noise inside directory build_cont
         description: 'test',
         base_url: url,
         runtime: { language: 'node', version: '20', port: 8080 },
-        build_context: ['.', 'dist/app.js'],
+        build_context: ['.'],
         build_exclude: [],
         storage_mounts: [],
         configs: [{ key: 'APP_MODE', description: 'mode', required: false, secret: false, default: '', value_plan: { kind: 'source' }, source: { path: '.env', keys: ['APP_MODE'] } }],
@@ -152,11 +155,112 @@ test('bundle automatically excludes gitignored noise inside directory build_cont
     const members = JSON.parse(stdout) as string[]
     assert.ok(members.includes('Dockerfile'))
     assert.ok(members.includes('server.cjs'))
-    assert.ok(members.includes('dist/app.js'))
+    assert.ok(!members.includes('dist/app.js'))
     assert.ok(!members.includes('.env'))
     assert.ok(!members.includes('workbench-backups/snap.json'))
     assert.ok(!members.includes('logs/app.log'))
     assert.ok(!members.includes('.tools/tool.bin'))
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('prepare blocks oversized non-data code files and oversized directories with clear Top-5 cleanup guidance', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'opc-filter-limits-'))
+  try {
+    const codeSrc = join(home, 'code-too-big')
+    const codeRoot = join(home, 'job-code')
+    await writeTree(codeSrc, {
+      'server.cjs': 'console.log(1)\n',
+      'oversized.js': 'x'.repeat(2_600_000),
+    })
+    await assert.rejects(
+      worker({ action: 'prepare', root: codeRoot, source: codeSrc, slug: 'big-code', url: 'http://big-code.apps.opc.test', live_directory: true }),
+      /oversized\.js.*\.gitignore/s,
+    )
+
+    const dataSrc = join(home, 'data-ok')
+    const dataRoot = join(home, 'job-data')
+    await writeTree(dataSrc, {
+      'server.cjs': 'console.log(1)\n',
+      'seed.json': '{"items":[' + '"a",'.repeat(700_000) + '"z"]}',
+    })
+    await worker({ action: 'prepare', root: dataRoot, source: dataSrc, slug: 'data-ok', url: 'http://data-ok.apps.opc.test', live_directory: true })
+    assert.ok((await readFile(join(dataRoot, 'review', 'source', 'seed.json'), 'utf8')).includes('items'))
+
+    const manySrc = join(home, 'many-files')
+    const manyRoot = join(home, 'job-many')
+    const manyTree: Record<string, string> = { 'server.cjs': 'console.log(1)\n' }
+    for (let i = 0; i < 1005; i++) {
+      manyTree[`dump-dir/f-${i}.txt`] = 'x'
+    }
+    await writeTree(manySrc, manyTree)
+    await assert.rejects(
+      worker({ action: 'prepare', root: manyRoot, source: manySrc, slug: 'many-files', url: 'http://many-files.apps.opc.test', live_directory: true }),
+      /dump-dir.*1000.*\.gitignore/s,
+    )
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('prepare copies clean files to review/source and sync_to_source writes only changes back to original source without touching ignored files', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'opc-clean-sync-'))
+  try {
+    const source = join(home, 'source')
+    const root = join(home, 'job')
+    const url = 'http://sync-app.apps.opc.test'
+    await writeTree(source, {
+      '.gitignore': 'workbench-backups/\n',
+      'server.cjs': 'console.log("ok")\n',
+      'workbench-backups/keep-me.txt': 'original-backup',
+    })
+
+    await worker({ action: 'prepare', root, source, slug: 'sync-app', url, live_directory: true })
+    assert.equal(await readFile(join(root, 'review', 'source', 'server.cjs'), 'utf8'), 'console.log("ok")\n')
+    await assert.rejects(readFile(join(root, 'review', 'source', 'workbench-backups', 'keep-me.txt')), { code: 'ENOENT' })
+
+    const dockerfile = 'FROM node:20-alpine\nWORKDIR /app\nCOPY . .\nCMD ["node", "server.cjs"]\n'
+    const plan = {
+      delivery_format: 1,
+      config_format: 1,
+      verification_format: 1,
+      summary: 'clean sync',
+      readiness: { outcome: 'ready', reason: 'ready' },
+      issues: [],
+      unresolved: [],
+      decisions: [],
+      changes: [{ id: 'dockerfile', path: 'Dockerfile', reason: 'add Dockerfile', content: dockerfile }],
+      skill_markdown: '# Sync App\n',
+      contract: {
+        schema_version: 1,
+        slug: 'sync-app',
+        name: 'Sync App',
+        description: 'test',
+        base_url: url,
+        runtime: { language: 'node', version: '20', port: 8080 },
+        build_context: ['.'],
+        build_exclude: ['workbench-backups'],
+        storage_mounts: [],
+        configs: [],
+        resources: [],
+        apis: [],
+        pages: [],
+        data_plan: { strategy: 'initialize', summary: 'none', recovery: 'none' },
+      },
+    }
+
+    await worker({ action: 'bundle', root, revision: 'r1', proposal: plan, sync_to_source: true })
+    assert.equal(await readFile(join(source, 'Dockerfile'), 'utf8'), dockerfile)
+    assert.equal(await readFile(join(source, 'workbench-backups', 'keep-me.txt'), 'utf8'), 'original-backup')
+
+    const archive = join(root, 'r1', 'bundle', 'app.tar')
+    const { stdout } = await promisify(execFile)('python3', ['-c',
+      'import json, sys, tarfile\nwith tarfile.open(sys.argv[1]) as archive:\n    print(json.dumps(sorted(archive.getnames())))', archive])
+    const members = JSON.parse(stdout) as string[]
+    assert.ok(members.includes('Dockerfile'))
+    assert.ok(members.includes('server.cjs'))
+    assert.ok(!members.some(m => m.includes('workbench-backups')))
   } finally {
     await rm(home, { recursive: true, force: true })
   }

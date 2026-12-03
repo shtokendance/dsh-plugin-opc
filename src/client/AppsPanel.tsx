@@ -17,7 +17,7 @@ import type {
 import { AppDeleteModal } from './AppDeleteModal.tsx'
 import { AppDeliveryArtifacts } from './AppDeliveryArtifacts.tsx'
 import { DeletedAppBackupsView } from './DeletedAppBackupsView.tsx'
-import { buildDetailRepairFeedback, resolveFallbackModelSelection } from './detail-repair.ts'
+import { buildDetailRepairFeedback, detectRuntimeLogFailure, resolveFallbackModelSelection } from './detail-repair.ts'
 import { getIntlLocale, useI18n, translate, type ClientLocale } from './i18n.tsx'
 import { NoticeModal } from './NoticeModal.tsx'
 import {
@@ -3234,7 +3234,8 @@ export function AppsPanel({
     const tone = jobStatusTone(detailApp.status, undefined, locale)
     const readOnly = detailApp.can_manage !== true
     const lastHealthCheck = detailHealthCheck?.slug === detailApp.slug ? detailHealthCheck : null
-    const unhealthy = detailApp.status === 'failed' || detailApp.status === 'unhealthy'
+    const runtimeLogFailure = detectRuntimeLogFailure(detailLogsData.runtime)
+    const unhealthy = detailApp.status === 'failed' || detailApp.status === 'unhealthy' || Boolean(runtimeLogFailure)
     const repairJob = !readOnly && detailLogsData.requestId
       ? [...jobs, ...(linkedJob ? [linkedJob] : [])].find(job => job.slug === detailApp.slug &&
         job.requestId === detailLogsData.requestId && canRepairDeployment(job))
@@ -3368,7 +3369,7 @@ export function AppsPanel({
                 <AppIcon name="warning" size={16} />
                 <div>
                   <strong>{t("apps.appStatusAbnormal")}</strong>
-                  <div style={{ marginTop: 2 }}>{healthFailureDetail(detailLogsData.failure || detailApp.error_message) || t("apps.pleaseRecheckStatusOrInspectServer")}</div>
+                  <div style={{ marginTop: 2 }}>{healthFailureDetail(detailLogsData.failure || detailApp.error_message) || runtimeLogFailure || t("apps.pleaseRecheckStatusOrInspectServer")}</div>
                 </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -4058,6 +4059,16 @@ export function AppsPanel({
                     <AppIcon name="refresh" size={12} />
                     <span>{t("apps.refreshLogs")}</span>
                   </button>
+                  {!readOnly && detailLogsSubTab !== 'dockerfile' && (
+                    <button
+                      type="button"
+                      className="oa-btn oa-btn-xs oa-btn-primary"
+                      disabled={wizardBusy}
+                      onClick={() => void handleRepairFromDetail(detailApp, repairJob, matchingJob)}
+                    >
+                      {t("apps.letAiDiagnoseAndFix")}
+                    </button>
+                  )}
                 </div>
               </div>
 

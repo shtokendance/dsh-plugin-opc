@@ -18,7 +18,7 @@ import {
   scheduleAnalysisInject,
 } from '../src/host/analysis-budget.ts'
 import { DELIVERY_DRAFT_RETENTION_MS } from '../src/delivery-conversation.ts'
-import { buildDetailRepairFeedback, resolveFallbackModelSelection } from '../src/client/detail-repair.ts'
+import { buildDetailRepairFeedback, detectRuntimeLogFailure, resolveFallbackModelSelection } from '../src/client/detail-repair.ts'
 
 test('AnalysisBudget triggers soft and urgent convergence nudges at step and time thresholds', () => {
   const start = 1_000_000
@@ -236,4 +236,24 @@ test('resolveFallbackModelSelection picks previous job model or first available 
     { provider: 'benlai', model: 'auto' },
   )
   assert.equal(resolveFallbackModelSelection(undefined, []), undefined)
+})
+
+test('detectRuntimeLogFailure detects Spring Boot, Node, Python, and Go startup crashes in runtime logs', () => {
+  assert.equal(detectRuntimeLogFailure('Tomcat started on port 8080\nStarted HrApplication in 5.4 seconds'), undefined)
+  assert.match(
+    detectRuntimeLogFailure('o.s.b.w.e.tomcat.GracefulShutdown : Commencing graceful shutdown\norg.springframework.boot.loader.launch.JarLauncher.main\nShutdown completed') ?? '',
+    /运行日志检测到启动或运行异常/,
+  )
+  assert.match(
+    detectRuntimeLogFailure('org.springframework.boot.SpringApplication.lambda$callRunners\nBeanCreationException: Error creating bean') ?? '',
+    /运行日志检测到启动或运行异常/,
+  )
+  assert.match(
+    detectRuntimeLogFailure('Traceback (most recent call last):\nModuleNotFoundError: No module named "foo"') ?? '',
+    /运行日志检测到启动或运行异常/,
+  )
+  assert.match(
+    detectRuntimeLogFailure("Error: Cannot find module 'jszip'") ?? '',
+    /运行日志检测到启动或运行异常/,
+  )
 })

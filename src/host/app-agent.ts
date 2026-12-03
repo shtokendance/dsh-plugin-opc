@@ -854,7 +854,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
     try {
       live.registerRound?.(round)
       analysis = await openSession(job, live, { agentOptions, signal: abort }, root, fallbackAgentOptions)
-      if (!(analysis.agent.model?.current() ?? analysis.agent.session.requestHeader()?.config) && fallbackAgentOptions) {
+      if (!(analysis.agent.model?.current() ?? analysis.agent.session?.requestHeader?.()?.config) && fallbackAgentOptions) {
         analysis.agent.model?.select(fallbackAgentOptions)
       }
     } catch (error) {

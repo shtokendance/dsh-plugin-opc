@@ -84,10 +84,18 @@ def load_json_if_exists(path: Path, default):
     return default
 
 
-def resolve_source_dir(root: Path, *, required: bool = True) -> tuple[Path, bool]:
-    """Resolve the active source directory. Returns (path, is_live_directory)."""
+def resolve_sync_target_dir(root: Path) -> Path | None:
     inv = load_json_if_exists(root / "review/inventory.json", {})
     if isinstance(inv, dict) and inv.get("source_type") == "live-directory" and isinstance(inv.get("source_root"), str) and inv["source_root"]:
+        return Path(inv["source_root"]).resolve()
+    return None
+
+
+def resolve_source_dir(root: Path, *, required: bool = True) -> tuple[Path, bool]:
+    inv = load_json_if_exists(root / "review/inventory.json", {})
+    if isinstance(inv, dict) and inv.get("source_type") == "live-directory" and isinstance(inv.get("source_root"), str) and inv["source_root"]:
+        if inv.get("staged_source") is True and (root / "review/source").is_dir():
+            return root / "review/source", True
         source = Path(inv["source_root"]).resolve()
         if required and (not source.is_dir() or source.is_symlink()):
             raise ValueError(f"本机源码目录不存在或不可访问：{source}")
@@ -122,7 +130,8 @@ def _refresh_live_inventory(root: Path, source_dir: Path) -> None:
     inv = load_json_if_exists(inv_path, {})
     if not isinstance(inv, dict) or inv.get("source_type") != "live-directory":
         return
-    files, findings = d.inspect_source(source_dir, live=True)
+    scan_dir = (root / "review/source") if inv.get("staged_source") is True and (root / "review/source").is_dir() else source_dir
+    files, findings = d.inspect_source(scan_dir, live=True)
     inv["files"] = files
     inv["possible_secrets"] = findings
     d.save(inv_path, inv)
@@ -899,6 +908,7 @@ def apply_plan(root, proposal, target, *, repair=False, failed_revision="", fail
     contract = proposal["contract"]
     skill_delivery = proposal.get("delivery_format") == 1
     sync_requested = bool(is_live and sync_to_source and revision and proposal.get("changes"))
+    sync_target = resolve_sync_target_dir(root) or source_dir
     if is_live:
         scope = {}
         if skill_delivery:
@@ -908,7 +918,7 @@ def apply_plan(root, proposal, target, *, repair=False, failed_revision="", fail
         elif sync_requested:
             sync_result = sync_changes_to_live_source(
                 root,
-                source_dir,
+                sync_target,
                 revision,
                 proposal.get("changes", []),
                 force_overwrite=force_overwrite,
@@ -916,7 +926,7 @@ def apply_plan(root, proposal, target, *, repair=False, failed_revision="", fail
         d.snapshot_directory(source_dir, target, original, **scope)
     else:
         shutil.copytree(original, target)
-    if sync_result is None:
+    if sync_result is None or sync_target != source_dir:
         seen = set()
         for change in proposal.get("changes", []):
             name = change["path"]
@@ -942,7 +952,15 @@ def apply_plan(root, proposal, target, *, repair=False, failed_revision="", fail
     (target / "analysis.md").write_text(proposal["summary"], encoding="utf-8")
     d.check_work(target, require_legacy_probe=not skill_delivery)
     if skill_delivery and sync_requested:
-        sync_result = sync_changes_to_live_source(root, source_dir, revision, proposal["changes"], force_overwrite=force_overwrite)
+        sync_result = sync_changes_to_live_source(root, sync_target, revision, proposal["changes"], force_overwrite=force_overwrite)
+    if sync_result and sync_result.get("synced") and sync_target != source_dir:
+        for change in proposal.get("changes", []):
+            sp = d.relative(source_dir, change["path"])
+            executable = (sp.exists() and sp.stat().st_mode & 0o111) or change.get("executable") is True
+            sp.parent.mkdir(parents=True, exist_ok=True)
+            sp.write_text(change["content"], encoding="utf-8")
+            sp.chmod(0o700 if executable else 0o600)
+        _refresh_live_inventory(root, sync_target)
     return proposal, discovery_report, transformation_report, login, sync_result, pre_sync_diffs
 
 
@@ -1284,9 +1302,14 @@ def main(body):
     if action == "source_configuration":
         return source_configuration(root, values_visible=body.get("values_visible") is True)
     if action == "source_overview":
-        raw_files = d.load(root / "review/inventory.json")["files"]
+        inv_doc = d.load(root / "review/inventory.json")
+        raw_files = inv_doc["files"]
         source_dir, _ = resolve_source_dir(root, required=False)
-        files, filtered_out = filter_analysis_files(raw_files, source_dir if source_dir.is_dir() else None, d.EXCLUDED)
+        if inv_doc.get("staged_source") is True:
+            files = raw_files
+            filtered_out = inv_doc.get("filtered_out") or {"total_filtered": 0, "directories": [], "suggested_build_exclude": []}
+        else:
+            files, filtered_out = filter_analysis_files(raw_files, source_dir if source_dir.is_dir() else None, d.EXCLUDED)
         paths = [f["path"] for f in files]
         all_paths = [f["path"] for f in raw_files]
         roots = sorted({path.split("/", 1)[0] for path in paths})
@@ -1298,7 +1321,7 @@ def main(body):
         result = {"file_count": len(paths), "roots": roots[:80], "root_count": len(roots),
                   "entry_candidates": entries[:80], "entry_candidate_count": len(entries),
                   "ignore_files": [path for path in all_paths if Path(path).name in {".gitignore", ".dockerignore"}][:80]}
-        if filtered_out["total_filtered"] > 0:
+        if filtered_out.get("total_filtered", 0) > 0:
             result["filtered_out"] = filtered_out
         baseline_path = body.get("baseline_inventory")
         if baseline_path:
@@ -1321,9 +1344,13 @@ def main(body):
                           next_start=start + 200 if start + 199 < len(changes) else None)
         return result
     if action == "inventory":
-        raw_files = d.load(root / "review/inventory.json")["files"]
+        inv_doc = d.load(root / "review/inventory.json")
+        raw_files = inv_doc["files"]
         source_dir, _ = resolve_source_dir(root, required=False)
-        if body.get("include_ignored") is True:
+        if inv_doc.get("staged_source") is True:
+            files = raw_files
+            filtered_out = inv_doc.get("filtered_out") or {"total_filtered": 0, "directories": [], "suggested_build_exclude": []}
+        elif body.get("include_ignored") is True:
             files = raw_files
             filtered_out = {"total_filtered": 0, "directories": [], "suggested_build_exclude": []}
         else:
@@ -1331,7 +1358,7 @@ def main(body):
         start = max(0, int(body.get("start", 1)) - 1)
         result: dict = {"files": [{"path": f["path"], "bytes": f["bytes"]} for f in files[start:start+500]], "total": len(files),
                         "next_start": start + 501 if start + 500 < len(files) else None}
-        if start == 0 and filtered_out["total_filtered"] > 0:
+        if start == 0 and filtered_out.get("total_filtered", 0) > 0:
             result["filtered_out"] = filtered_out
         if start == 0 and source_dir.is_dir():
             try:
