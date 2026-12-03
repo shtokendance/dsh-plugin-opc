@@ -77,7 +77,12 @@ export class KnowledgeScopes {
   }
   assertReadable(session: string, turn: string, id: string): void {
     const scope = this.scope(session, turn)
-    if (scope && !scope.hits.has(id)) throw new OpcError('SCOPE_MISMATCH')
+    if (scope && !scope.hits.has(id)) {
+      if (scope.hits.size === 0 || id === scope.knowledgeBaseId) {
+        throw new OpcError('SCOPE_MISMATCH', '限定知识库模式下必须先调用 opc_knowledge_search 检索并获取命中文档的 knowledge_id，不能直接调用 opc_knowledge_read 或传入知识库 ID')
+      }
+      throw new OpcError('SCOPE_MISMATCH')
+    }
   }
   verifyDocument(session: string, turn: string, tenant: string, knowledgeBaseId: string): void {
     const scope = this.scope(session, turn)

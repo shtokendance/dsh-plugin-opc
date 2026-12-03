@@ -57,3 +57,34 @@ test('reports the platform retry count and resets on a new turn', async () => {
   assert.doesNotThrow(() => failures.assertActive(agent, '2'))
   assert.doesNotThrow(() => failures.assertActive({}, '1'))
 })
+
+test('SCOPE_MISMATCH on opc_knowledge_read does not abort the turn and allows subsequent opc_knowledge_search', async () => {
+  const tools = new Map<string, ToolDefinition>()
+  const agent = { session: { id: 'session', snapshotEvents: () => [] } }
+  let beforeStep: ((payload: { agent: typeof agent }, next: () => Promise<unknown>) => Promise<unknown>) | undefined
+  const ctx = {
+    agents: { turnBoundaryOf: () => ({ openTurnStartSeq: 1 }) },
+    on: (_event: string, listener: typeof beforeStep) => { beforeStep = listener },
+    effect: (effect: () => void) => effect(),
+    tools: { register: (tool: ToolDefinition) => tools.set(tool.name, tool) },
+  } as unknown as Context
+  const core = {
+    auth: { contexts: { epoch: 1 } },
+    scopes: { begin() {}, end() {} },
+    async read() {
+      throw new OpcError('SCOPE_MISMATCH')
+    },
+    async search() {
+      return { results: [{ id: 'doc-1', title: '奖惩制度' }] }
+    },
+  } as unknown as OpcCore
+  registerTools(ctx, core)
+  const exec = { agent, signal: new AbortController().signal } as unknown as ToolRunContext
+  const read = tools.get('opc_knowledge_read')!
+  const search = tools.get('opc_knowledge_search')!
+  assert.ok(beforeStep)
+
+  await assert.rejects(read.execute({ knowledge_id: 'kb-id-instead-of-doc' }, exec), /SCOPE_MISMATCH/)
+  assert.equal(await beforeStep({ agent }, async () => 'next model step'), 'next model step')
+  assert.equal(await search.execute({ query: '忘记打卡' }, exec), '{"results":[{"id":"doc-1","title":"奖惩制度"}]}')
+})

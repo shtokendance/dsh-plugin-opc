@@ -56,7 +56,7 @@ export function registerTools(ctx: Context, core: OpcCore): void {
     },
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'opc_knowledge_read', description: '读取企业知识文档；限定模式下只能读取本轮检索命中的文档。',
+    name: 'opc_knowledge_read', description: '读取企业知识文档；必须先调用 opc_knowledge_search 检索并传入命中结果里的文档 knowledge_id，不能传入知识库 ID。',
     parameters: { knowledge_id: { type: 'string', required: true }, space: { type: 'string' } }, output,
     async execute(args, exec) {
       return JSON.stringify(await knowledge(exec, '知识库正文读取', (session, turn) => core.read(session, turn, args.knowledge_id, args.space)))
