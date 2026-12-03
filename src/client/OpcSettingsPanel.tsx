@@ -218,6 +218,7 @@ export function OpcSettingsPanel({
   const [appDefaultPort, setAppDefaultPort] = useState('8080')
   const [defaultPlatformBase, setDefaultPlatformBase] = useState('https://aiwork.benlai.com')
   const [defaultWorkbenchName, setDefaultWorkbenchName] = useState(DEFAULT_WORKBENCH_NAME)
+  const [defaultAppDefaultPort, setDefaultAppDefaultPort] = useState('8080')
   const [testResult, setTestResult] = useState<OpcConnectionTestResult | null>(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info'; text: string } | null>(null)
@@ -234,6 +235,7 @@ export function OpcSettingsPanel({
       const fallbackName = cfg.default_workbench_name || DEFAULT_WORKBENCH_NAME
       setDefaultPlatformBase(cfg.default_platform_base || 'https://aiwork.benlai.com')
       setDefaultWorkbenchName(fallbackName)
+      setDefaultAppDefaultPort(String(cfg.default_app_default_port ?? 8080))
       setPlatformBase(cfg.platform_base || cfg.default_platform_base || 'https://aiwork.benlai.com')
       setWorkbenchName(cfg.workbench_name || fallbackName)
       setAppDefaultPort(String(cfg.app_default_port ?? 8080))
@@ -269,7 +271,7 @@ export function OpcSettingsPanel({
   const handleReset = () => {
     setPlatformBase(defaultPlatformBase)
     setWorkbenchName(defaultWorkbenchName)
-    setAppDefaultPort('8080')
+    setAppDefaultPort(defaultAppDefaultPort)
     setTestResult(null)
     setError('')
     setNotice({ kind: 'info', text: t("settings.restoredDefaultsClickSaveAndApply") })
