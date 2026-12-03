@@ -215,11 +215,9 @@ export function OpcSettingsPanel({
   const [testing, setTesting] = useState(false)
   const [platformBase, setPlatformBase] = useState('https://aiwork.benlai.com')
   const [workbenchName, setWorkbenchName] = useState(DEFAULT_WORKBENCH_NAME)
-  const [appDomainRoot, setAppDomainRoot] = useState('')
   const [appDefaultPort, setAppDefaultPort] = useState('8080')
   const [defaultPlatformBase, setDefaultPlatformBase] = useState('https://aiwork.benlai.com')
   const [defaultWorkbenchName, setDefaultWorkbenchName] = useState(DEFAULT_WORKBENCH_NAME)
-  const [defaultAppDomainRoot, setDefaultAppDomainRoot] = useState('')
   const [testResult, setTestResult] = useState<OpcConnectionTestResult | null>(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info'; text: string } | null>(null)
@@ -236,10 +234,8 @@ export function OpcSettingsPanel({
       const fallbackName = cfg.default_workbench_name || DEFAULT_WORKBENCH_NAME
       setDefaultPlatformBase(cfg.default_platform_base || 'https://aiwork.benlai.com')
       setDefaultWorkbenchName(fallbackName)
-      setDefaultAppDomainRoot(cfg.default_app_domain_root ?? '')
       setPlatformBase(cfg.platform_base || cfg.default_platform_base || 'https://aiwork.benlai.com')
       setWorkbenchName(cfg.workbench_name || fallbackName)
-      setAppDomainRoot(cfg.app_domain_root ?? '')
       setAppDefaultPort(String(cfg.app_default_port ?? 8080))
     } catch (e) {
       setError(e instanceof Error ? e.message : t("settings.failedToLoadOpcSettings"))
@@ -273,7 +269,6 @@ export function OpcSettingsPanel({
   const handleReset = () => {
     setPlatformBase(defaultPlatformBase)
     setWorkbenchName(defaultWorkbenchName)
-    setAppDomainRoot('')
     setAppDefaultPort('8080')
     setTestResult(null)
     setError('')
@@ -301,7 +296,6 @@ export function OpcSettingsPanel({
           JSON.stringify({
             platform_base: trimmedBase,
             workbench_name: workbenchName.trim(),
-            app_domain_root: appDomainRoot.trim(),
             app_default_port: parsedPort,
           }),
         ),
@@ -309,7 +303,6 @@ export function OpcSettingsPanel({
       setPlatformBase(updated.platform_base)
       setWorkbenchName(updated.workbench_name || defaultWorkbenchName)
       syncWorkbenchName(updated.workbench_name)
-      setAppDomainRoot(updated.app_domain_root)
       setAppDefaultPort(String(updated.app_default_port))
       setNotice({
         kind: 'ok',
@@ -324,8 +317,6 @@ export function OpcSettingsPanel({
       setSaving(false)
     }
   }
-
-  const effectivePreviewRoot = appDomainRoot.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '') || defaultAppDomainRoot || 'apps.example.com'
 
   return (
     <div className="opc-settings-wrap">
@@ -421,24 +412,6 @@ export function OpcSettingsPanel({
         <p className="opc-settings-desc">
           {t("settings.configureDefaultDomainSuffixAndContainer")}
         </p>
-
-        <div className="opc-settings-field">
-          <label className="opc-settings-label" htmlFor={`${formId}-domain-root`}>
-            {t("settings.appDomainRoot")}
-          </label>
-          <input
-            id={`${formId}-domain-root`}
-            type="text"
-            className="opc-settings-input"
-            placeholder={defaultAppDomainRoot ? t("settings.default", { root: defaultAppDomainRoot }) : 'apps.example.com'}
-            value={appDomainRoot}
-            disabled={loading || saving}
-            onChange={e => setAppDomainRoot(e.target.value)}
-          />
-          <p className="opc-settings-help">
-            {t("settings.appendedToAppSlugToForm", { subdomain: t("settings.subdomainExample"), root: effectivePreviewRoot })}
-          </p>
-        </div>
 
         <div className="opc-settings-field">
           <label className="opc-settings-label" htmlFor={`${formId}-default-port`}>
