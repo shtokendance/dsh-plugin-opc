@@ -18,7 +18,7 @@ import type { OpcApi } from './api.ts'
 import { registerAnalysisNavigation } from './app-analysis-navigation.tsx'
 import { bindDshLocaleRuntime, getActiveClientLocale, LocaleProvider, translate, type DshLocaleRuntime } from './i18n.tsx'
 import { modules, readWorkbenchPage, workbenchKind, type ModuleKind } from './Workbench.tsx'
-import { getWorkbenchName, setWorkbenchName, useWorkbenchName } from './workbench-name.ts'
+import { getWorkbenchName, setWorkbenchName, subscribeWorkbenchName, useWorkbenchName } from './workbench-name.ts'
 
 function WorkbenchTabTitle() {
   const title = useWorkbenchName()
@@ -193,12 +193,23 @@ function registerPanels(ctx: Context): void {
       />
     </LocaleProvider>
   ))))
-  ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-    name: 'sidebar.panellist',
-    id: mainPanelId,
-    order: 5,
-    label: getTitle,
-  }, () => <OpcIcon />)))
+  ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => {
+    const register = () => ctx.slots.register({
+      name: 'sidebar.panellist',
+      id: mainPanelId,
+      order: 5,
+      label: getTitle(),
+    }, () => <OpcIcon />)
+    let unregister = register()
+    const unsubscribe = subscribeWorkbenchName(() => {
+      unregister()
+      unregister = register()
+    })
+    return () => {
+      unsubscribe()
+      unregister()
+    }
+  }))
   ctx.effect(() => ctx.sidebarRightTabs.register({
     id, kind: workbenchKind, priority: 'extension', title: getTitle,
     guide: [{ id: workbenchKind, order: 10, icon: OpcIcon, title: getTitle, description: getDesc }],

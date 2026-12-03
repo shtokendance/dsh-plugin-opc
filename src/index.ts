@@ -18,11 +18,12 @@ import { AppDelivery } from './host/app-delivery.ts'
 import { attachAppAgent } from './host/app-agent.ts'
 import { AppSkillProvider, registerAppTools } from './host/app-skills.ts'
 import { mountBenlaiLlmProvider } from './host/llm-provider.ts'
+import { DEFAULT_WORKBENCH_NAME } from './workbench-config.ts'
 
 export const name = 'dsh-plugin-opc'
 export const inject = ['credentials', 'authorization', 'skills', 'tools', 'agents', 'approval', 'typert', 'llm']
 export interface Config { platformBaseUrl: string; clientId: string; dataHome: string; appDomainRoot?: string; appDefaultPort?: number; workbenchName?: string }
-export const Config = z.object({ platformBaseUrl: z.string().default('https://aiwork.benlai.com'), clientId: z.string().default('work-desktop'), dataHome: z.string().default(''), appDomainRoot: z.string().default(''), appDefaultPort: z.number().default(8080), workbenchName: z.string().default('本来工作台') })
+export const Config = z.object({ platformBaseUrl: z.string().default('https://aiwork.benlai.com'), clientId: z.string().default('work-desktop'), dataHome: z.string().default(''), appDomainRoot: z.string().default(''), appDefaultPort: z.number().default(8080), workbenchName: z.string().default(DEFAULT_WORKBENCH_NAME) })
 export function apply(ctx: Context, config: Config): void {
   const key = credentialKey(name, 'enterprise')
   const home = config.dataHome || resolveDshHome()

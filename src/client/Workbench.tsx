@@ -3,10 +3,9 @@ import type { OpcApi } from './api.ts'
 import { AppIcon, type AppIconName } from './AppIcon.tsx'
 import { getModuleLabel, OpcIcon, type BrandModuleKind } from './branding.tsx'
 import { useI18n, type MessageKey } from './i18n.tsx'
-import { DEFAULT_WORKBENCH_NAME, useWorkbenchName } from './workbench-name.ts'
+import { useWorkbenchName } from './workbench-name.ts'
 
 export const workbenchKind = 'opc-workbench'
-export const workbenchTitle = DEFAULT_WORKBENCH_NAME
 export type ModuleKind = BrandModuleKind
 export type PanelKind = 'home' | ModuleKind
 

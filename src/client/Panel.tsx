@@ -1249,8 +1249,7 @@ export function Panel({ api, sessionId, requestedPage, navigationRevision, visib
         <OpcSettingsPanel
           api={api}
           onClose={() => setShowSettings(false)}
-          onSaved={cfg => {
-            if (cfg.workbench_name) setWorkbenchName(cfg.workbench_name)
+          onSaved={() => {
             setAppsRefreshTrigger(prev => prev + 1)
           }}
         />
