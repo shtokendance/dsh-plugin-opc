@@ -11,6 +11,7 @@ import {
   ANALYSIS_URGENT_NUDGE_MS,
   ANALYSIS_URGENT_NUDGE_STEPS,
   AnalysisBudget,
+  createDeliveryToolGuard,
   scheduleAnalysisInject,
 } from '../src/host/analysis-budget.ts'
 
@@ -147,4 +148,31 @@ test('scheduleAnalysisInject defers injection past synchronous session append to
 test('opc_delivery_inspect schema does not expose include_ignored bypass to the model', () => {
   const src = readFileSync(fileURLToPath(new URL('../src/host/app-agent.ts', import.meta.url)), 'utf8')
   assert.equal(src.includes('include_ignored'), false)
+})
+
+test('createDeliveryToolGuard blocks cua_run_code during active delivery rounds and allows all tools outside', () => {
+  let allowed: ReadonlySet<string> | undefined = undefined
+  const guard = createDeliveryToolGuard(() => allowed)
+  assert.equal(guard({ name: 'cua_run_code' }), undefined)
+
+  allowed = new Set(['opc_delivery_inspect', 'opc_delivery_draft', 'opc_delivery_submit'])
+  assert.equal(guard({ name: 'opc_delivery_inspect' }), undefined)
+
+  const cuaDenial = guard({ name: 'cua_run_code' })
+  assert.equal(typeof cuaDenial, 'string')
+  assert.match(cuaDenial ?? '', /cua_run_code/)
+  assert.match(cuaDenial ?? '', /opc_delivery_inspect/)
+
+  const bashDenial = guard({ name: 'bash' })
+  assert.equal(typeof bashDenial, 'string')
+  assert.match(bashDenial ?? '', /bash/)
+
+  allowed = undefined
+  assert.equal(guard({ name: 'cua_run_code' }), undefined)
+})
+
+test('app-agent registers tools.guard only on scoped session child context', () => {
+  const src = readFileSync(fileURLToPath(new URL('../src/host/app-agent.ts', import.meta.url)), 'utf8')
+  assert.equal(src.includes('child.tools.guard'), true)
+  assert.equal(src.includes('ctx.tools.guard'), false)
 })
