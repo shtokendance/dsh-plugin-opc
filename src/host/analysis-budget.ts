@@ -149,3 +149,23 @@ export function resolvePersistentSessionCwd(root?: string): string | undefined {
   if (!root) return undefined
   return dirname(root)
 }
+
+export interface ModelSelectionConfig {
+  provider: string
+  model: string
+  reasoningEffort?: string
+}
+
+export function resolveFreshAgentOptions(
+  primary?: ModelSelectionConfig,
+  existingModel?: ModelSelectionConfig,
+  fallbackSelection?: ModelSelectionConfig,
+): ModelSelectionConfig | undefined {
+  const pick = primary ?? existingModel ?? fallbackSelection
+  if (!pick?.provider || !pick?.model) return undefined
+  return {
+    provider: pick.provider,
+    model: pick.model,
+    ...(pick.reasoningEffort === undefined ? {} : { reasoningEffort: pick.reasoningEffort }),
+  }
+}

@@ -17,7 +17,7 @@ import type {
 import { AppDeleteModal } from './AppDeleteModal.tsx'
 import { AppDeliveryArtifacts } from './AppDeliveryArtifacts.tsx'
 import { DeletedAppBackupsView } from './DeletedAppBackupsView.tsx'
-import { buildDetailRepairFeedback } from './detail-repair.ts'
+import { buildDetailRepairFeedback, resolveFallbackModelSelection } from './detail-repair.ts'
 import { getIntlLocale, useI18n, translate, type ClientLocale } from './i18n.tsx'
 import { NoticeModal } from './NoticeModal.tsx'
 import {
@@ -1602,6 +1602,7 @@ export function AppsPanel({
     setWizardBusy(true)
     setWizardError(null)
     try {
+      const repairModelSelection = resolveFallbackModelSelection(fallbackJob.modelSelection, modelGroups)
       const rawJob = await api.appCreate(JSON.stringify({
         name: app.name,
         slug: app.slug,
@@ -1610,6 +1611,7 @@ export function AppsPanel({
         previousJobId: fallbackJob.id,
         source: fallbackJob.sourcePath,
         keepCurrentSession: false,
+        ...(repairModelSelection ? { modelSelection: repairModelSelection } : {}),
       }), sessionId, contextId)
       const created = parseJson<AppDeliveryJob>(rawJob, {} as AppDeliveryJob)
       if (!created?.id || created.status === 'failed') {
@@ -1624,6 +1626,10 @@ export function AppsPanel({
         ? await api.appAnalyzeWithMode(created.id, feedback, sessionId, 'repair', contextId)
         : await api.appAnalyze(created.id, feedback, sessionId, contextId)
       const updated = parseJson<AppDeliveryJob | null>(raw, null)
+      if (updated?.status === 'failed' && typeof updated.error === 'string' && updated.error.includes('AI 模型')) {
+        startWizardNew(app, fallbackJob, false, feedback)
+        return
+      }
       if (updated) {
         setWizardJob(updated)
         navigate?.(updated)
