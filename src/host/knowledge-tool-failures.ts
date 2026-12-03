@@ -53,7 +53,9 @@ export class KnowledgeToolFailures {
       const details = [code]
       if (retries !== undefined) details.push(`网络重试 ${retries} 次`)
       if (requestId) details.push(`请求 ID ${requestId}`)
-      const failure = new OpcError(code, `${action}失败：${reason}（${details.join('，')}）`, requestId, retries)
+      const detail = code === 'SCOPE_MISMATCH' && error instanceof OpcError && error.message && error.message !== code ? error.message : reason
+      const failure = new OpcError(code, `${action}失败：${detail}（${details.join('，')}）`, requestId, retries)
+      if (code === 'SCOPE_MISMATCH') throw failure
       this.#failures.set(agent, { turn, error: failure })
       throw failure
     }
