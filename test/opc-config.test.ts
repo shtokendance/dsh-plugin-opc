@@ -100,6 +100,34 @@ test('OpcConfigStore supports company-specific workbenchName default from plugin
   }
 })
 
+test('OpcConfigStore preserves company-specific platformBaseUrl and appDefaultPort defaults in payload and reset', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'opc-cfg-company-'))
+  try {
+    const store = new OpcConfigStore(home, {
+      platformBaseUrl: 'https://opc.other-company.com/',
+      appDefaultPort: 9090,
+      workbenchName: '其他公司工作台',
+    })
+    assert.equal(store.getPayload().default_platform_base, 'https://opc.other-company.com')
+    assert.equal(store.getPayload().default_app_default_port, 9090)
+    assert.equal(store.getPayload().default_workbench_name, '其他公司工作台')
+
+    const custom = await store.update({
+      platform_base: 'https://staging.other-company.com',
+      app_default_port: 3000,
+    })
+    assert.equal(custom.config.default_platform_base, 'https://opc.other-company.com')
+    assert.equal(custom.config.default_app_default_port, 9090)
+
+    const restored = await store.reset()
+    assert.equal(restored.config.platform_base, 'https://opc.other-company.com')
+    assert.equal(restored.config.app_default_port, 9090)
+    assert.equal(restored.config.workbench_name, '其他公司工作台')
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
 test('OpcConfigStore.testConnection probes gateway and reports status/errors', async () => {
   const home = await mkdtemp(join(tmpdir(), 'opc-cfg-test-'))
   try {

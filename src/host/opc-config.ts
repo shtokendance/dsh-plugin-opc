@@ -161,9 +161,9 @@ export class OpcConfigStore {
       app_domain_root: this.#current.app_domain_root,
       app_default_port: this.#current.app_default_port,
       workbench_name: this.#current.workbench_name,
-      default_platform_base: DEFAULT_PLATFORM_BASE,
+      default_platform_base: this.#fallback.platform_base,
       default_app_domain_root: this.#defaultAppDomainRoot,
-      default_app_default_port: DEFAULT_APP_DEFAULT_PORT,
+      default_app_default_port: this.#fallback.app_default_port,
       default_workbench_name: this.#fallback.workbench_name,
       effective_app_domain_root: this.#current.app_domain_root || this.#defaultAppDomainRoot,
     }
@@ -212,9 +212,9 @@ export class OpcConfigStore {
 
   async reset(): Promise<{ config: OpcPlatformConfigPayload; platform_base_changed: boolean }> {
     return this.update({
-      platform_base: DEFAULT_PLATFORM_BASE,
+      platform_base: this.#fallback.platform_base,
       app_domain_root: '',
-      app_default_port: DEFAULT_APP_DEFAULT_PORT,
+      app_default_port: this.#fallback.app_default_port,
       workbench_name: this.#fallback.workbench_name,
     })
   }
