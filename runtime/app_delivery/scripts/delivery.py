@@ -205,7 +205,7 @@ def inspect_source(source, *, live=False):
     files, findings = [], []
     count, total = 0, 0
     for parent, dirs, names in os.walk(source, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if d not in EXCLUDED and (not live or not (Path(parent) / d).is_symlink()))
+        dirs[:] = sorted(d for d in dirs if d not in EXCLUDED and (not live or (not d.startswith(".") and not (Path(parent) / d).is_symlink())))
         for name in dirs:
             require(not (Path(parent) / name).is_symlink(), "source contains symlink")
         for name in sorted(names):
@@ -245,6 +245,27 @@ def inspect_source(source, *, live=False):
     return files, findings
 
 
+def _stage_clean_source(source, target_source, kept_files):
+    target_source.mkdir(parents=True, exist_ok=True, mode=0o700)
+    for item in kept_files:
+        rel = item["path"]
+        src_item = relative(source, rel)
+        dest_item = relative(target_source, rel)
+        dest_item.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if is_sqlite(src_item):
+            journal = src_item.with_name(src_item.name + "-journal")
+            wal = src_item.with_name(src_item.name + "-wal")
+            if not journal.is_symlink() and not wal.is_symlink() and (not journal.is_file() or not journal.stat().st_size):
+                snapshot_database(src_item, dest_item)
+                dest_item.with_name(dest_item.name + "-shm").unlink(missing_ok=True)
+                dest_item.with_name(dest_item.name + "-wal").unlink(missing_ok=True)
+            else:
+                shutil.copy2(src_item, dest_item)
+        else:
+            shutil.copy2(src_item, dest_item)
+        dest_item.chmod(0o700 if (src_item.stat().st_mode & 0o111) else 0o600)
+
+
 def scan_directory(work_dir, source_dir, slug, url):
     work = Path(work_dir).resolve()
     require(not work.exists(), "work directory already exists; choose a fresh directory")
@@ -253,25 +274,37 @@ def scan_directory(work_dir, source_dir, slug, url):
     source = Path(source_dir).resolve()
     require(source.is_dir() and not source.is_symlink(), "source directory does not exist")
     require(not work.is_relative_to(source), "work directory must be outside the source directory")
-    files, findings = inspect_source(source, live=True)
+    raw_files, findings = inspect_source(source, live=True)
+    import sys
+    runtime_dir = str(Path(__file__).resolve().parents[2])
+    if runtime_dir not in sys.path:
+        sys.path.insert(0, runtime_dir)
+    from app_delivery_filter import filter_analysis_files, validate_clean_source_limits
+    kept_files, filtered_out = filter_analysis_files(raw_files, source, EXCLUDED)
+    validate_clean_source_limits(kept_files)
+    kept_set = {item["path"] for item in kept_files}
+    filtered_findings = [item for item in findings if item.get("path") in kept_set]
     work.mkdir(parents=True, mode=0o700)
+    _stage_clean_source(source, work / "source", kept_files)
     inventory = {
         "skill_version": VERSION,
         "run_id": uuid.uuid4().hex,
         "slug": slug,
         "base_url": url.rstrip("/"),
         "source_type": "live-directory",
+        "staged_source": True,
         "source_root": str(source),
-        "files": files,
-        "possible_secrets": findings,
+        "files": kept_files,
+        "filtered_out": filtered_out,
+        "possible_secrets": filtered_findings,
         "analysis_complete": False,
     }
     save(work / "inventory.json", inventory)
     return {
         "work_dir": str(work),
         "source_root": str(source),
-        "file_count": len(files),
-        "possible_secret_locations": findings,
+        "file_count": len(kept_files),
+        "possible_secret_locations": filtered_findings,
         "next": "Agent must analyze source, ask the user, and author review.json/app-contract.json",
     }
 

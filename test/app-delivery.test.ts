@@ -713,7 +713,7 @@ test('real worker preserves source, rejects traversal and stale proposal, builds
     assert.equal(ready.status, 'ready', JSON.stringify(ready))
     assert.match((await delivery.skillPreview(created.id, expected)).markdown, /lookup/)
     assert.match(await readFile(join(source, 'main.py'), 'utf8'), /secret-value/)
-    assert.equal(await readFile(join(root, 'review/source/Dockerfile')).then(() => true, () => false), false)
+    assert.equal(await readFile(join(root, 'review/source/Dockerfile')).then(() => true, () => false), true)
     await assert.rejects(delivery.publish(created.id, { artifactHash: 'bad', config: [] }, expected), /交付包/)
     assert.equal(published, 0)
     const confirmation = await delivery.confirmDeployment(created.id, { artifactHash: ready.artifactHash, config: [] }, expected)

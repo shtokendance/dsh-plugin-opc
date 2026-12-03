@@ -125,7 +125,9 @@ test('live directory: zero-copy scan, clean Step 2 preview, Step 3 atomic sync +
     assert.equal(created.status, 'draft')
     assert.equal(created.sourcePath, resolve(userSource))
     const jobRoot = join(scopeDir, created.id)
-    assert.equal(existsSync(join(jobRoot, 'review', 'source')), false)
+    assert.equal(existsSync(join(jobRoot, 'review', 'source', 'server.js')), true)
+    assert.equal(existsSync(join(jobRoot, 'review', 'source', '.git')), false)
+    assert.equal(existsSync(join(jobRoot, 'review', 'source', 'node_modules')), false)
 
     // Worker reads directly from userSource and skips .git / node_modules
     const inv = await worker({ root: jobRoot, action: 'inventory' })
