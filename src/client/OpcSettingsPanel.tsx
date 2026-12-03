@@ -219,7 +219,7 @@ export function OpcSettingsPanel({
   const [appDefaultPort, setAppDefaultPort] = useState('8080')
   const [defaultPlatformBase, setDefaultPlatformBase] = useState('https://aiwork.benlai.com')
   const [defaultWorkbenchName, setDefaultWorkbenchName] = useState(DEFAULT_WORKBENCH_NAME)
-  const [defaultAppDomainRoot, setDefaultAppDomainRoot] = useState('ai.benlai.com')
+  const [defaultAppDomainRoot, setDefaultAppDomainRoot] = useState('')
   const [testResult, setTestResult] = useState<OpcConnectionTestResult | null>(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState<{ kind: 'ok' | 'info'; text: string } | null>(null)
@@ -236,7 +236,7 @@ export function OpcSettingsPanel({
       const fallbackName = cfg.default_workbench_name || DEFAULT_WORKBENCH_NAME
       setDefaultPlatformBase(cfg.default_platform_base || 'https://aiwork.benlai.com')
       setDefaultWorkbenchName(fallbackName)
-      setDefaultAppDomainRoot(cfg.default_app_domain_root || 'ai.benlai.com')
+      setDefaultAppDomainRoot(cfg.default_app_domain_root ?? '')
       setPlatformBase(cfg.platform_base || cfg.default_platform_base || 'https://aiwork.benlai.com')
       setWorkbenchName(cfg.workbench_name || fallbackName)
       setAppDomainRoot(cfg.app_domain_root ?? '')
@@ -325,7 +325,7 @@ export function OpcSettingsPanel({
     }
   }
 
-  const effectivePreviewRoot = appDomainRoot.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '') || defaultAppDomainRoot
+  const effectivePreviewRoot = appDomainRoot.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '') || defaultAppDomainRoot || 'apps.example.com'
 
   return (
     <div className="opc-settings-wrap">
@@ -430,7 +430,7 @@ export function OpcSettingsPanel({
             id={`${formId}-domain-root`}
             type="text"
             className="opc-settings-input"
-            placeholder={t("settings.default", { root: defaultAppDomainRoot })}
+            placeholder={defaultAppDomainRoot ? t("settings.default", { root: defaultAppDomainRoot }) : 'apps.example.com'}
             value={appDomainRoot}
             disabled={loading || saving}
             onChange={e => setAppDomainRoot(e.target.value)}

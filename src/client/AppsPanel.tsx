@@ -88,7 +88,7 @@ interface OpcRuntimeConfig {
 const SLUG_RE = /^[a-z][a-z0-9-]{2,39}$/
 const DRAFT_DISMISS_STORAGE_PREFIX = 'opc-apps-dismissed-draft:'
 const DEFAULT_OPC_CONFIG: OpcRuntimeConfig = {
-  appDomainRoot: 'ai.benlai.com',
+  appDomainRoot: '',
   defaultPort: 8080,
   platformBaseUrl: '',
 }
@@ -819,11 +819,12 @@ export function AppsPanel({
       setSlugCheck({ checking: false, available: false, error: '需为 3–40 位小写字母、数字或短横线，且以字母开头' })
       return
     }
+    const fallbackURL = opcConfig.appDomainRoot ? `http://${clean}.${opcConfig.appDomainRoot}` : undefined
     if (!api.appCheckSlug) {
       setSlugCheck({
         checking: false,
         available: !apps.some(a => a.slug === clean),
-        app_url: `http://${clean}.${opcConfig.appDomainRoot}`,
+        app_url: fallbackURL,
       })
       return
     }
@@ -838,7 +839,7 @@ export function AppsPanel({
           setSlugCheck({
             checking: false,
             available: Boolean(res.available),
-            app_url: res.app_url || `http://${clean}.${opcConfig.appDomainRoot}`,
+            app_url: res.app_url || fallbackURL,
             error: res.available ? undefined : '该应用标识已被占用',
           })
         })
@@ -2419,7 +2420,7 @@ export function AppsPanel({
                     )}
                   </div>
                   <div className="oa-compound-url">
-                    <span className="oa-compound-addon prefix">http://</span>
+                    {opcConfig.appDomainRoot && <span className="oa-compound-addon prefix">http://</span>}
                     <input
                       id={`${formId}-app-slug`}
                       className="oa-compound-input oa-mono"
@@ -2441,9 +2442,11 @@ export function AppsPanel({
                       }}
                       onBlur={() => setAppSlug(prev => toAppSlug(prev, { allowTrailingDash: false }))}
                     />
-                    <span className="oa-compound-addon suffix" title={`.${opcConfig.appDomainRoot}`}>
-                      .{opcConfig.appDomainRoot}
-                    </span>
+                    {opcConfig.appDomainRoot && (
+                      <span className="oa-compound-addon suffix" title={`.${opcConfig.appDomainRoot}`}>
+                        .{opcConfig.appDomainRoot}
+                      </span>
+                    )}
                   </div>
                   <div className="oa-url-preview-bar">
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flexWrap: 'wrap' }}>
@@ -2452,7 +2455,9 @@ export function AppsPanel({
                         className="oa-mono"
                         style={{ color: '#2563eb', fontWeight: 500, wordBreak: 'break-all', userSelect: 'all' }}
                       >
-                        http://{appSlug.trim() || 'your-app'}.{opcConfig.appDomainRoot}
+                        {opcConfig.appDomainRoot
+                          ? `http://${appSlug.trim() || 'your-app'}.${opcConfig.appDomainRoot}`
+                          : '—'}
                       </span>
                       {!upgradingStep1 && slugCheck.checking && (
                         <span className="oa-pill">{t("apps.checking")}</span>

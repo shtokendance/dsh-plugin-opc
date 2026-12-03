@@ -5,7 +5,6 @@ import { join } from 'node:path'
 import { parsePlatformBaseUrl } from './http.ts'
 
 export const DEFAULT_PLATFORM_BASE = 'https://aiwork.benlai.com'
-export const DEFAULT_APP_DOMAIN_ROOT = 'ai.benlai.com'
 export const DEFAULT_APP_DEFAULT_PORT = 8080
 export const DEFAULT_WORKBENCH_NAME = '本来工作台'
 
@@ -40,7 +39,7 @@ export function normalizePlatformBaseUrl(raw: unknown): string {
 export function sanitizeDomainRoot(raw: unknown): string {
   const trimmed = String(raw ?? '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '').trim()
   if (trimmed && /[\s/?#]/.test(trimmed)) {
-    throw new Error('应用内网根域名后缀格式无效，请填写如 ai.benlai.com')
+    throw new Error('应用内网根域名后缀格式无效，请填写如 apps.example.com')
   }
   return trimmed
 }
@@ -65,6 +64,7 @@ export function sanitizeWorkbenchName(raw: unknown, fallback = DEFAULT_WORKBENCH
 export class OpcConfigStore {
   readonly filePath: string
   readonly #fallback: StoredOpcConfig
+  readonly #defaultAppDomainRoot: string
   #current: StoredOpcConfig
 
   constructor(
@@ -97,9 +97,10 @@ export class OpcConfigStore {
     } catch {
       workbenchName = DEFAULT_WORKBENCH_NAME
     }
+    this.#defaultAppDomainRoot = domainRoot
     this.#fallback = {
       platform_base: platformBase,
-      app_domain_root: domainRoot,
+      app_domain_root: '',
       app_default_port: defaultPort,
       workbench_name: workbenchName,
     }
@@ -160,10 +161,10 @@ export class OpcConfigStore {
       app_default_port: this.#current.app_default_port,
       workbench_name: this.#current.workbench_name,
       default_platform_base: DEFAULT_PLATFORM_BASE,
-      default_app_domain_root: DEFAULT_APP_DOMAIN_ROOT,
+      default_app_domain_root: this.#defaultAppDomainRoot,
       default_app_default_port: DEFAULT_APP_DEFAULT_PORT,
       default_workbench_name: this.#fallback.workbench_name,
-      effective_app_domain_root: this.#current.app_domain_root || DEFAULT_APP_DOMAIN_ROOT,
+      effective_app_domain_root: this.#current.app_domain_root || this.#defaultAppDomainRoot,
     }
   }
 

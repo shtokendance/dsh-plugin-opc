@@ -12,7 +12,6 @@ import { PlatformHttp } from '../src/host/http.ts'
 import { checkNpmPackageUpdate, isNewerSemver } from '../src/host/remote-service.ts'
 import {
   DEFAULT_APP_DEFAULT_PORT,
-  DEFAULT_APP_DOMAIN_ROOT,
   DEFAULT_PLATFORM_BASE,
   DEFAULT_WORKBENCH_NAME,
   OpcConfigStore,
@@ -36,7 +35,7 @@ test('OpcConfigStore loads defaults, validates, persists, and resets config clea
       workbench_name: DEFAULT_WORKBENCH_NAME,
     })
     assert.equal(DEFAULT_WORKBENCH_NAME, '本来工作台')
-    assert.equal(store.getPayload().effective_app_domain_root, DEFAULT_APP_DOMAIN_ROOT)
+    assert.equal(store.getPayload().effective_app_domain_root, '')
     assert.equal(store.getPayload().workbench_name, '本来工作台')
     assert.equal(store.getPayload().default_workbench_name, '本来工作台')
 
@@ -75,7 +74,7 @@ test('OpcConfigStore loads defaults, validates, persists, and resets config clea
     assert.equal(reset.config.platform_base, DEFAULT_PLATFORM_BASE)
     assert.equal(reset.config.app_domain_root, '')
     assert.equal(reset.config.app_default_port, DEFAULT_APP_DEFAULT_PORT)
-    assert.equal(reset.config.effective_app_domain_root, DEFAULT_APP_DOMAIN_ROOT)
+    assert.equal(reset.config.effective_app_domain_root, '')
     assert.equal(reset.config.workbench_name, DEFAULT_WORKBENCH_NAME)
   } finally {
     await rm(home, { recursive: true, force: true })

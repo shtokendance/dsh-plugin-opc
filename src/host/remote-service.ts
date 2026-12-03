@@ -368,7 +368,7 @@ export class OpcRemoteService extends TypertRemoteService {
     const { config, platform_base_changed } = result
     await this.core.auth.setPlatformBase(config.platform_base)
     this.delivery.updateOptions({
-      appDomainRoot: config.app_domain_root,
+      appDomainRoot: config.effective_app_domain_root,
       appDefaultPort: config.app_default_port,
     })
     if (platform_base_changed) this.core.emit('skills-changed')

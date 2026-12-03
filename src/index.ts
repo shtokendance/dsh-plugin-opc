@@ -54,7 +54,7 @@ export function apply(ctx: Context, config: Config): void {
       await ctx.credentials.modifyRecord(credentialKey(name, `app-${id}`), async () => ({ kind: 'grant', payload }))
     },
     async delete(id) { await ctx.credentials.deleteRecord(credentialKey(name, `app-${id}`)) },
-  }, { appDomainRoot: initialConfig.app_domain_root, appDefaultPort: initialConfig.app_default_port, requireSkillDelivery: true })
+  }, { appDomainRoot: configStore.getPayload().effective_app_domain_root, appDefaultPort: initialConfig.app_default_port, requireSkillDelivery: true })
   ctx.plugin(OpcRemoteService, { core, delivery, configStore })
   ctx.inject(['systemPrompt'], child => attachAppAgent(child, delivery))
   ctx.effect(() => ctx.skills.registerProvider(control => new AppSkillProvider(delivery, control)))
