@@ -121,3 +121,14 @@ export function scheduleAnalysisInject(shouldRun: () => boolean, inject: () => v
     }
   })
 }
+
+export function createDeliveryToolGuard(
+  getAllowedTools: () => ReadonlySet<string> | undefined,
+): (exec: { name: string }) => string | undefined {
+  return exec => {
+    const allowed = getAllowedTools()
+    if (!allowed || allowed.has(exec.name)) return undefined
+    const names = [...allowed].join('、')
+    return `当前处于 OPC 应用部署/更新阶段，禁止执行 ${exec.name}。请仅使用本阶段允许的交付工具（${names}）。`
+  }
+}

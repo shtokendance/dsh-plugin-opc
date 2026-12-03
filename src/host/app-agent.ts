@@ -10,7 +10,7 @@ import type {} from '@deepseek-ai/dsh-system-prompt'
 import { ReasoningEffortId, type ContextFormed, type LlmFailure } from '@deepseek-ai/dsh-llm'
 import { analysisQuestions, AppDelivery, type AppDocument, type DeliveryJob, fingerprint, worker } from './app-delivery.ts'
 import { deliveryDataStrategies, proposalParameters } from './app-proposal-schema.ts'
-import { ANALYSIS_TIMEOUT_MS, AnalysisBudget, scheduleAnalysisInject } from './analysis-budget.ts'
+import { ANALYSIS_TIMEOUT_MS, AnalysisBudget, createDeliveryToolGuard, scheduleAnalysisInject } from './analysis-budget.ts'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -251,6 +251,9 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
     const assessmentPrompt = loadBundledSkillText('references/assessment.md')
     const disposers = [
       child.tools.restrict({ allow: [] }),
+      ...(typeof child.tools.guard === 'function'
+        ? [child.tools.guard(createDeliveryToolGuard(() => live.round ? new Set(live.round.tools.keys()) : undefined))]
+        : []),
       child.systemPrompt.section({ name: 'opc-delivery', order: 1,
         text: () => live.followupPrompt ?? (live.round?.assessment ? assessmentPrompt : deliveryPrompt), complete: true, interpolate: false }),
     ]
