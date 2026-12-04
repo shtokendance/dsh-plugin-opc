@@ -147,6 +147,7 @@ function readCurrentProposal(proposal: AppDocument | undefined, path = '', start
 
 export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
   const sessions = new Map<string, AnalysisSession>()
+  const sessionBindings = new WeakMap<Context, { live: AnalysisSession; dispose: () => void }>()
   const borrowedSessions = new Set<string>()
   ctx.on('agent/pre-step', async ({ agent, messages, signal }, next) => {
     const context = delivery.core.auth.contexts.applicationContextId
@@ -284,28 +285,53 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
   }
 
   function setupSession(child: Context, job: DeliveryJob, live: AnalysisSession) {
+    const previous = sessionBindings.get(child)
+    if (previous && previous.live !== live && previous.live.round) {
+      throw new Error('此会话正在处理另一个部署任务，请等待完成或为本次另开会话')
+    }
+    previous?.dispose()
+    const disposers: (() => void)[] = []
+    const binding = {
+      live,
+      dispose() {
+        if (sessionBindings.get(child) !== binding) return
+        sessionBindings.delete(child)
+        live.handle = undefined
+        live.registerRound = undefined
+        for (const dispose of disposers.reverse()) dispose()
+      },
+    }
+    sessionBindings.set(child, binding)
+    try {
+      registerSession(child, job, live, disposers)
+    } catch (error) {
+      binding.dispose()
+      throw error
+    }
+    return binding.dispose
+  }
+
+  function registerSession(child: Context, job: DeliveryJob, live: AnalysisSession, disposers: (() => void)[]) {
     const updating = job.deliveryMode ? job.deliveryMode === 'update' : Boolean(job.upgrade)
     const deliveryPrompt = loadBundledSkillText(updating ? 'UPDATE.md' : 'SKILL.md') + '\n' +
       loadBundledSkillText('references/delivery-files.md')
     const assessmentPrompt = loadBundledSkillText('references/assessment.md')
-    const disposers = [
-      child.tools.restrict({ allow: [] }),
-      ...(typeof child.tools.guard === 'function'
-        ? [child.tools.guard(createDeliveryToolGuard(() => live.round ? new Set(live.round.tools.keys()) : undefined))]
-        : []),
-      child.systemPrompt.section({ name: 'opc-delivery', order: 1,
-        text: () => live.followupPrompt ?? (live.round?.assessment ? assessmentPrompt : deliveryPrompt), complete: true, interpolate: false }),
-    ]
+    disposers.push(child.tools.restrict({ allow: [] }))
+    if (typeof child.tools.guard === 'function') {
+      disposers.push(child.tools.guard(createDeliveryToolGuard(() => live.round ? new Set(live.round.tools.keys()) : undefined)))
+    }
+    disposers.push(child.systemPrompt.section({ name: 'opc-delivery', order: 1,
+      text: () => live.followupPrompt ?? (live.round?.assessment ? assessmentPrompt : deliveryPrompt), complete: true, interpolate: false }))
     const registered = new Set<string>()
     live.registerRound = round => {
       for (const [name, tool] of round.tools) {
         if (registered.has(name)) continue
-        registered.add(name)
         disposers.push(child.tools.register({ ...tool, execute: (...args) => {
           const current = live.round?.tools.get(name)
           if (!current) throw new Error('请先继续当前应用准备')
           return current.execute(...args)
         } }, { when: () => Boolean(live.round?.tools.has(name)) }))
+        registered.add(name)
       }
     }
     if (live.round) live.registerRound(live.round)
@@ -362,7 +388,6 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
       }
       return messages.length ? { ...decision, messages } : { kind: 'reject' }
     }))
-    return () => { for (const dispose of disposers.reverse()) dispose?.() }
   }
 
   delivery.analyze = async (job, root, feedback, signal, onSessionReady, fromChat, assessment) => {
@@ -464,6 +489,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
       ? { provider: selection.provider, model: selection.model, reasoningEffort: selection.reasoningEffort }
       : undefined
     const live = getSession(job.id, appCtxId)
+    if (live.round) throw new Error('此会话正在处理消息，请等待完成后继续')
     const round: AnalysisRound = {
       tools: new Map(),
       assessment: Boolean(assessment),
@@ -861,7 +887,8 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
         analysis.agent.model?.select(fallbackAgentOptions)
       }
     } catch (error) {
-      sessions.delete(job.id)
+      if (live.round === round) live.round = undefined
+      if (!live.handle) sessions.delete(job.id)
       sessionReady.resolve(false)
       throw error
     }
