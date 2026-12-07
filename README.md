@@ -191,3 +191,60 @@ npm run build
 ```
 
 链接和类型配置都生成在插件目录内。重新执行 `npm ci` 后需要重新链接。开发时可通过 DSH CLI 的 `web --patch` 加载外部 YAML，把插件入口指向构建后的 `lib/index.js`。
+
+### 发布到 npm
+
+在无未提交文件的发布分支上执行，默认是 `release`。例如 npm 最新版是 `0.1.83`，则从已测试的 `0.1.84-beta` 发布 `0.1.84`。macOS 和 Windows 入口使用同一套参数。
+
+**macOS 或 Linux**
+
+```sh
+./scripts/release-npm.sh --check --sync --version 0.1.84
+./scripts/release-npm.sh --sync --version 0.1.84 --git-tag auto --push-tag
+```
+
+**Windows PowerShell**
+
+```powershell
+.\scripts\release-npm.ps1 --check --sync --version 0.1.84
+.\scripts\release-npm.ps1 --sync --version 0.1.84 --git-tag auto --push-tag
+```
+
+正式执行会创建 `chore/release-<版本>`，更新版本和锁文件，构建并跑测试，再发布安装包。核对公开安装包和 npm 标签后，脚本推送正式版本提交；指定 `--push-tag` 时一并推送 Git Tag。已有版本的 `v*` Tag 触发 GitHub Actions 时，工作流会识别 npm 已发布的版本并跳过重复上传。
+
+如果 npm 已接收但仍在处理，或验证后 Git 推送失败，留在发布分支，用原发布参数加 `--resume` 继续核对并同步 Git。只有 npm 明确拒绝发布且后来解决了原因，才使用 `--retry-publish`。构建或测试失败时，先查看输出并处理发布分支上的未提交修改。
+
+#### 更换发布电脑
+
+安装 Git、Node.js 24.9 或更新版本，以及 Python 3.9 或更新版本。测试会调用 `python3`，Windows 若没有该命令，可在 WSL 中用 `.sh` 入口。配置有发布分支写权限的 GitHub 账号。使用 GitHub CLI 时，可运行 `gh auth login` 和 `gh auth setup-git` 配置 HTTPS 凭据。
+
+```sh
+git clone --branch release https://github.com/shtokendance/dsh-plugin-opc.git
+cd dsh-plugin-opc
+```
+
+```sh
+./scripts/release-npm.sh --init --git-name "你的名字" --git-email "你的邮箱" --login
+```
+
+```powershell
+.\scripts\release-npm.ps1 --init --git-name "你的名字" --git-email "你的邮箱" --login
+```
+
+初始化会写入当前仓库的 Git 提交身份并执行 `npm ci`。根据 npm 的提示，在浏览器用有 `dsh-plugin-opc` 发布权限的账号完成登录。凭据由 npm 用户配置管理。以后升级依赖时可重新执行 `npm ci`，或再次运行 `--init` 并省略 `--login`。
+
+#### 参数
+
+| 参数 | 用途和默认值 |
+| --- | --- |
+| `--version 0.1.84` | 核对预期正式版本。默认从当前 beta 推导，仍需符合补丁版本规则。 |
+| `--remote origin`、`--branch release` | Git 远端和发布分支。 |
+| `--sync` | 发布和预检前将当前发布分支快进到远端。 |
+| `--git-tag auto`、`--push-tag` | `auto` 生成 `v<版本>`，也可传自定义 Tag。只指定 `--git-tag` 时 Tag 留在本地；`--push-tag` 单独使用时采用自动名称。 |
+| `--npm-registry URL`、`--npm-tag latest` | 默认用 npm 官方 HTTPS registry 和 `latest`。自定义 npm 标签从该标签取版本基准，标签还不存在时用 `latest`。自定义 registry 若要推送 Git Tag，请使用非 `v` 开头的 Tag，以免触发官方 npm 工作流。 |
+| `--npm-userconfig 路径` | 指定已有的 npm 用户配置文件，默认沿用 npm 本机配置。 |
+| `--pack-dir 路径` | 默认输出到 `node_modules/.cache/opc-npm-releases`。自定义时可选仓库外目录或 Git 已忽略的目录。 |
+| `--wait-seconds 600`、`--poll-seconds 10` | 验证 npm 公开状态的等待时间和检查间隔。 |
+| `--init --git-name 名字 --git-email 邮箱` | 初始化当前仓库。可加 `--git-url URL` 设置 Git 远端、`--login` 登录 npm，或 `--skip-install` 跳过依赖安装。 |
+
+两个入口都支持 `--help`。也可以用 `npm run release:npm -- <参数>` 执行相同操作。
