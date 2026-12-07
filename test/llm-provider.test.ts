@@ -300,3 +300,84 @@ test('BenlaiLlmAdapter sends X-OPC-App: workopc, falls back to wecom_id for user
     await new Promise<void>(resolve => directGateway.close(() => resolve()))
   }
 })
+
+test('BenlaiLlmAdapter aligns LiteLLM headers and metadata with codeopc', async () => {
+  let platformHeaders: Record<string, string | string[] | undefined> = {}
+  const directRequests: Array<{ headers: Record<string, string | string[] | undefined>; body: Record<string, any> }> = []
+  let currentWecomId = 'wx-u2'
+
+  const directGateway = createServer(async (req, res) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(Buffer.from(chunk))
+    directRequests.push({
+      headers: req.headers,
+      body: JSON.parse(Buffer.concat(chunks).toString('utf8')),
+    })
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] })}\n\n`)
+    res.write('data: [DONE]\n\n')
+    res.end()
+  })
+  await new Promise<void>(resolve => directGateway.listen(0, '127.0.0.1', resolve))
+  const directAddr = directGateway.address()
+  assert.ok(directAddr && typeof directAddr !== 'string')
+
+  const platformServer = createServer((req, res) => {
+    platformHeaders = req.headers
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({
+      configured: true,
+      app: 'workopc',
+      wecom_id: currentWecomId,
+      key_expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      models: [{
+        id: 'm-auto',
+        model_name: 'benlai/auto',
+        name: 'Auto',
+        base_url: `http://127.0.0.1:${directAddr.port}/v1`,
+        api_key: 'sk-test',
+      }],
+    }))
+  })
+  await new Promise<void>(resolve => platformServer.listen(0, '127.0.0.1', resolve))
+  const platformAddr = platformServer.address()
+  assert.ok(platformAddr && typeof platformAddr !== 'string')
+
+  try {
+    const adapter = new BenlaiLlmAdapter({
+      baseUrl: () => `http://127.0.0.1:${platformAddr.port}`,
+      token: async () => 'platform-access-token',
+    })
+
+    await adapter.refreshModels()
+    assert.equal(platformHeaders['x-opc-app'], 'workopc')
+    assert.equal(platformHeaders['x-from'], 'workopc')
+
+    for await (const _ of adapter.stream({ model: 'm-auto', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] })) {}
+    assert.equal(directRequests.length, 1)
+    assert.equal(directRequests[0].body.user, 'wx-u2')
+    assert.deepEqual(directRequests[0].body.metadata, { team_id: 'workopc', user_id: 'wx-u2' })
+    assert.equal(directRequests[0].headers['x-opc-app'], 'workopc')
+    assert.equal(directRequests[0].headers['x-from'], 'workopc')
+    assert.equal(directRequests[0].headers['x-team-id'], 'workopc')
+    assert.equal(directRequests[0].headers['x-litellm-customer-team-id'], 'workopc')
+    assert.equal(directRequests[0].headers['x-user-id'], 'wx-u2')
+    assert.equal(directRequests[0].headers['x-litellm-customer-member-id'], 'wx-u2')
+
+    currentWecomId = ''
+    await adapter.refreshModels()
+    for await (const _ of adapter.stream({ model: 'm-auto', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi2' }] }] })) {}
+    assert.equal(directRequests.length, 2)
+    assert.equal(directRequests[1].body.user, undefined)
+    assert.deepEqual(directRequests[1].body.metadata, { team_id: 'workopc' })
+    assert.equal(directRequests[1].headers['x-opc-app'], 'workopc')
+    assert.equal(directRequests[1].headers['x-from'], 'workopc')
+    assert.equal(directRequests[1].headers['x-team-id'], 'workopc')
+    assert.equal(directRequests[1].headers['x-litellm-customer-team-id'], 'workopc')
+    assert.equal(directRequests[1].headers['x-user-id'], undefined)
+    assert.equal(directRequests[1].headers['x-litellm-customer-member-id'], undefined)
+  } finally {
+    await new Promise<void>(resolve => platformServer.close(() => resolve()))
+    await new Promise<void>(resolve => directGateway.close(() => resolve()))
+  }
+})

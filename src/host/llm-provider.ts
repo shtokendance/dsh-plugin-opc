@@ -256,6 +256,7 @@ export class BenlaiLlmAdapter extends LlmAdapter {
         Authorization: `Bearer ${token}`,
         Accept: 'application/json',
         'X-OPC-App': 'workopc',
+        'x-from': 'workopc',
         ...attributionHeaders(),
       },
       signal,
@@ -304,7 +305,9 @@ export class BenlaiLlmAdapter extends LlmAdapter {
       throw new LlmError(`本来 AI 模型 ${options.model} 不支持推理档位 ${effort}`, 'UNSUPPORTED_REASONING_EFFORT')
     }
     const messages = await serializeMessages(options, entry.supports_vision === true, this.client.attachments?.())
+    const resolvedUserId = this.client.userId?.()?.trim() || this.wecomId
     const buildRequestBody = (target: PlatformLlmModelDescriptor): Record<string, unknown> => {
+      const metadata: Record<string, string> = { team_id: 'workopc' }
       const body: Record<string, unknown> = {
         model: target.model_name?.trim() || target.id,
         messages,
@@ -312,8 +315,11 @@ export class BenlaiLlmAdapter extends LlmAdapter {
         stream_options: { include_usage: true },
       }
       if (effort !== undefined) body.reasoning_effort = effort
-      const userId = this.client.userId?.()?.trim() || this.wecomId
-      if (userId) body.user = userId
+      if (resolvedUserId) {
+        body.user = resolvedUserId
+        metadata.user_id = resolvedUserId
+      }
+      body.metadata = metadata
       if (options.tools && options.tools.length > 0) {
         body.tools = options.tools.map(tool => ({
           type: 'function',
@@ -332,15 +338,23 @@ export class BenlaiLlmAdapter extends LlmAdapter {
 
     const sendDirect = (target: PlatformLlmModelDescriptor) => {
       const endpoint = resolveDirectEndpoint(target.base_url, this.defaultPublicUrl)
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${target.api_key?.trim() ?? ''}`,
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+        'X-OPC-App': 'workopc',
+        'x-from': 'workopc',
+        'x-team-id': 'workopc',
+        'x-litellm-customer-team-id': 'workopc',
+        ...attributionHeaders(),
+      }
+      if (resolvedUserId) {
+        headers['x-user-id'] = resolvedUserId
+        headers['x-litellm-customer-member-id'] = resolvedUserId
+      }
       return fetch(endpoint, {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${target.api_key?.trim() ?? ''}`,
-          'Content-Type': 'application/json',
-          Accept: 'text/event-stream',
-          'X-OPC-App': 'workopc',
-          ...attributionHeaders(),
-        },
+        headers,
         body: JSON.stringify(buildRequestBody(target)),
         signal: options.signal,
       })
