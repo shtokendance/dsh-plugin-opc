@@ -23,16 +23,35 @@ jobs:
           node-version: 24
           registry-url: 'https://registry.npmjs.org'
 
+      - name: Check npm version
+        id: registry
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync, readFileSync } from 'node:fs'
+          const { name, version } = JSON.parse(readFileSync('package.json', 'utf8'))
+          const url = new URL(`https://registry.npmjs.org/${name}/${version}`)
+          url.searchParams.set('verify', Date.now())
+          const response = await fetch(url, { signal: AbortSignal.timeout(15_000), headers: { 'cache-control': 'no-cache' } })
+          if (!response.ok && response.status !== 404) throw new Error(`npm registry returned HTTP ${response.status}`)
+          const published = response.ok && (await response.json()).version === version
+          appendFileSync(process.env.GITHUB_OUTPUT, `published=${published}\n`)
+          if (published) console.log(`${name}@${version} already exists on npm`)
+          NODE
+
       - name: Install dependencies
+        if: steps.registry.outputs.published == 'false'
         run: npm ci
 
       - name: Run build
+        if: steps.registry.outputs.published == 'false'
         run: npm run build
 
       - name: Run tests
+        if: steps.registry.outputs.published == 'false'
         run: npm test
 
       - name: Publish to npm
+        if: steps.registry.outputs.published == 'false'
         run: npm publish --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

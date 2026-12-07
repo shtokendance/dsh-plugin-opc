@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-opc",
-  "version": "0.1.83",
+  "version": "0.1.84-beta",
   "description": "OPC Enterprise Plugin for DeepSeek Harness (DSH)",
   "type": "module",
   "publishConfig": {
@@ -18,6 +18,7 @@
     "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.dsh.json",
     "build": "node scripts/generate-remote.mjs && node scripts/build.mjs",
+    "release:npm": "node scripts/release-npm.mjs",
     "prepublishOnly": "npm run test && npm run build",
     "configure:dsh": "node scripts/configure-dsh.mjs"
   },
