@@ -21,7 +21,7 @@ import {
   type StreamChunk,
   type ToolCallId,
 } from '@deepseek-ai/dsh-llm'
-import type { AuthManager } from './auth.ts'
+import type { AuthManager, HostClientName } from './auth.ts'
 import type { OpcCore } from './core.ts'
 
 export const BENLAI_PROVIDER_ID = 'opc-benlai-ai'
@@ -56,6 +56,7 @@ export interface PlatformLlmModelDescriptor {
 export interface BenlaiLlmClient {
   baseUrl(): string
   token(): Promise<string>
+  hostClientName?: HostClientName
   userId?(): string | undefined
   defaultLiteLLMUrl?(): string | undefined
   attachments?(): ImageAttachmentReader | undefined
@@ -200,6 +201,14 @@ function resolveDirectEndpoint(rawBaseUrl: string | undefined, fallbackPublicUrl
   }
   const pub = normalizeBaseUrl(fallbackPublicUrl || DEFAULT_LITELLM_PUBLIC_URL)
   return pub.endsWith('/v1') ? `${pub}/chat/completions` : `${pub}/v1/chat/completions`
+}
+
+function matchesLiteLLMGateway(endpoint: string, publicUrl: string): boolean {
+  const target = URL.parse(endpoint)
+  const gateway = URL.parse(publicUrl)
+  if (!target || !gateway || target.origin !== gateway.origin) return false
+  const basePath = normalizeBaseUrl(gateway.pathname)
+  return target.pathname === basePath || target.pathname.startsWith(`${basePath}/`)
 }
 
 export class BenlaiLlmAdapter extends LlmAdapter {
@@ -347,6 +356,9 @@ export class BenlaiLlmAdapter extends LlmAdapter {
         'x-team-id': 'workopc',
         'x-litellm-customer-team-id': 'workopc',
         ...attributionHeaders(),
+      }
+      if (this.client.hostClientName === 'WorkOPC' && matchesLiteLLMGateway(endpoint, this.defaultPublicUrl)) {
+        headers['x-litellm-tags'] = 'workopc'
       }
       if (resolvedUserId) {
         headers['x-user-id'] = resolvedUserId
@@ -565,6 +577,7 @@ export function mountBenlaiLlmProvider(ctx: Context, auth: AuthManager, core: Op
   const adapter = new BenlaiLlmAdapter({
     baseUrl: () => auth.http.base.origin,
     token: () => auth.token(),
+    hostClientName: auth.state.hostClientName,
     userId: () => auth.state.context?.wecomId || auth.state.context?.subject,
     defaultLiteLLMUrl: () => process.env.LITELLM_PUBLIC_URL?.trim() || DEFAULT_LITELLM_PUBLIC_URL,
     attachments: () => ctx.get('attachments'),
