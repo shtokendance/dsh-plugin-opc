@@ -221,7 +221,7 @@ test('BenlaiLlmAdapter loads KnowledgeQA models from platform-opc and streams di
   }
 })
 
-test('BenlaiLlmAdapter sends X-OPC-App: workopc, falls back to wecom_id for user, and refreshes on 403', async () => {
+test('WorkOPC tags LiteLLM inference before and after refreshing the key on 403', async () => {
   const seenPlatformHeaders: Record<string, string>[] = []
   const seenGatewayHeaders: Record<string, string>[] = []
   let seenUser = ''
@@ -232,6 +232,7 @@ test('BenlaiLlmAdapter sends X-OPC-App: workopc, falls back to wecom_id for user
     seenGatewayHeaders.push({
       auth: String(req.headers.authorization ?? ''),
       opcApp: String(req.headers['x-opc-app'] ?? ''),
+      tags: String(req.headers['x-litellm-tags'] ?? ''),
     })
     const chunks: Buffer[] = []
     for await (const chunk of req) chunks.push(Buffer.from(chunk))
@@ -255,18 +256,20 @@ test('BenlaiLlmAdapter sends X-OPC-App: workopc, falls back to wecom_id for user
   const platformServer = createServer((req, res) => {
     seenPlatformHeaders.push({
       opcApp: String(req.headers['x-opc-app'] ?? ''),
+      tags: String(req.headers['x-litellm-tags'] ?? ''),
     })
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({
       configured: true,
       app: 'workopc',
+      default_public_url: `http://127.0.0.1:${directAddr.port}/litellm`,
       wecom_id: 'wx-u1',
       key_expires_at: new Date(Date.now() + 3600_000).toISOString(),
       models: [{
         id: 'm-auto',
         model_name: 'benlai/auto',
         name: 'Auto',
-        base_url: `http://127.0.0.1:${directAddr.port}/v1`,
+        base_url: `http://127.0.0.1:${directAddr.port}/litellm/v1`,
         api_key: currentKey,
       }],
     }))
@@ -279,6 +282,7 @@ test('BenlaiLlmAdapter sends X-OPC-App: workopc, falls back to wecom_id for user
     const adapter = new BenlaiLlmAdapter({
       baseUrl: () => `http://127.0.0.1:${platformAddr.port}`,
       token: async () => 'platform-access-token',
+      hostClientName: 'WorkOPC',
     })
     await adapter.refreshModels()
     currentKey = 'sk-fresh'
@@ -293,6 +297,8 @@ test('BenlaiLlmAdapter sends X-OPC-App: workopc, falls back to wecom_id for user
     assert.equal(seenPlatformHeaders[1]?.opcApp, 'workopc')
     assert.equal(seenGatewayHeaders[0]?.opcApp, 'workopc')
     assert.equal(seenGatewayHeaders[1]?.auth, 'Bearer sk-fresh')
+    assert.deepEqual(seenGatewayHeaders.map(headers => headers.tags), ['workopc', 'workopc'])
+    assert.deepEqual(seenPlatformHeaders.map(headers => headers.tags), ['', ''])
     assert.equal(seenUser, 'wx-u1')
     assert.ok(chunks.some(c => c.type === 'finish'))
   } finally {
@@ -301,7 +307,7 @@ test('BenlaiLlmAdapter sends X-OPC-App: workopc, falls back to wecom_id for user
   }
 })
 
-test('BenlaiLlmAdapter aligns LiteLLM headers and metadata with codeopc', async () => {
+test('BenlaiLlmAdapter leaves non-LiteLLM routes and DeepSeek Harness requests untagged', async () => {
   let platformHeaders: Record<string, string | string[] | undefined> = {}
   const directRequests: Array<{ headers: Record<string, string | string[] | undefined>; body: Record<string, any> }> = []
   let currentWecomId = 'wx-u2'
@@ -321,6 +327,8 @@ test('BenlaiLlmAdapter aligns LiteLLM headers and metadata with codeopc', async 
   await new Promise<void>(resolve => directGateway.listen(0, '127.0.0.1', resolve))
   const directAddr = directGateway.address()
   assert.ok(directAddr && typeof directAddr !== 'string')
+  const liteLLMUrl = `http://127.0.0.1:${directAddr.port}/litellm`
+  let modelBaseUrl = `${liteLLMUrl}-other/v1`
 
   const platformServer = createServer((req, res) => {
     platformHeaders = req.headers
@@ -328,13 +336,14 @@ test('BenlaiLlmAdapter aligns LiteLLM headers and metadata with codeopc', async 
     res.end(JSON.stringify({
       configured: true,
       app: 'workopc',
+      default_public_url: liteLLMUrl,
       wecom_id: currentWecomId,
       key_expires_at: new Date(Date.now() + 3600_000).toISOString(),
       models: [{
         id: 'm-auto',
         model_name: 'benlai/auto',
         name: 'Auto',
-        base_url: `http://127.0.0.1:${directAddr.port}/v1`,
+        base_url: modelBaseUrl,
         api_key: 'sk-test',
       }],
     }))
@@ -347,6 +356,7 @@ test('BenlaiLlmAdapter aligns LiteLLM headers and metadata with codeopc', async 
     const adapter = new BenlaiLlmAdapter({
       baseUrl: () => `http://127.0.0.1:${platformAddr.port}`,
       token: async () => 'platform-access-token',
+      hostClientName: 'WorkOPC',
     })
 
     await adapter.refreshModels()
@@ -363,6 +373,7 @@ test('BenlaiLlmAdapter aligns LiteLLM headers and metadata with codeopc', async 
     assert.equal(directRequests[0].headers['x-litellm-customer-team-id'], 'workopc')
     assert.equal(directRequests[0].headers['x-user-id'], 'wx-u2')
     assert.equal(directRequests[0].headers['x-litellm-customer-member-id'], 'wx-u2')
+    assert.equal(directRequests[0].headers['x-litellm-tags'], undefined)
 
     currentWecomId = ''
     await adapter.refreshModels()
@@ -376,6 +387,18 @@ test('BenlaiLlmAdapter aligns LiteLLM headers and metadata with codeopc', async 
     assert.equal(directRequests[1].headers['x-litellm-customer-team-id'], 'workopc')
     assert.equal(directRequests[1].headers['x-user-id'], undefined)
     assert.equal(directRequests[1].headers['x-litellm-customer-member-id'], undefined)
+    assert.equal(directRequests[1].headers['x-litellm-tags'], undefined)
+
+    modelBaseUrl = `${liteLLMUrl}/v1`
+    const harnessAdapter = new BenlaiLlmAdapter({
+      baseUrl: () => `http://127.0.0.1:${platformAddr.port}`,
+      token: async () => 'platform-access-token',
+      hostClientName: 'DeepSeek Harness',
+    })
+    await harnessAdapter.refreshModels()
+    for await (const _ of harnessAdapter.stream({ model: 'm-auto', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi3' }] }] })) {}
+    assert.equal(directRequests.length, 3)
+    assert.equal(directRequests[2].headers['x-litellm-tags'], undefined)
   } finally {
     await new Promise<void>(resolve => platformServer.close(() => resolve()))
     await new Promise<void>(resolve => directGateway.close(() => resolve()))
