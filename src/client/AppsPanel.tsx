@@ -3500,7 +3500,6 @@ export function AppsPanel({
                 {!readOnly && (onlineRuntime ? (
                   <div className="oa-runtime-actions">
                     <button type="button" className="oa-btn oa-btn-xs" onClick={() => setShowRuntimeHistory(value => !value)} aria-expanded={showRuntimeHistory}>{t("apps.configHistory")}</button>
-                    <button type="button" className="oa-btn oa-btn-xs" disabled={runtimeBlocked} onClick={() => startWizardNew(detailApp, activeLocalJob, true)}>{t("apps.aiAnalyzeConfigUpdate")}</button>
                     <button type="button" className="oa-btn oa-btn-primary" disabled={!runtimeEditable || runtimeSubmitting || !runtimePortValid || !runtimeAddedValid || (!runtimePortChanged && !Object.keys(runtimeChanges).length)}
                       onClick={() => void submitRuntimeChange(detailApp, { kind: 'config', ...runtimeBaseline, changes: runtimeChanges,
                         container_port: runtimePortChanged ? runtimePort : undefined })}>{t("apps.saveAndRestart")}</button>
