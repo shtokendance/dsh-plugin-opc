@@ -212,10 +212,10 @@ export class OpcCore extends EventEmitter {
     }
     return { tenant_id: space ?? captured.context.tenant, knowledge_base_id: knowledgeBaseId }
   }
-  async search(session: string, turn: string, query: string, space?: string, knowledgeBaseId?: string) {
+  async search(session: string, turn: string, query: string, space?: string, knowledgeBaseId?: string, options?: { allowFallbackAllSpaces?: boolean }) {
     const captured = this.auth.contexts.capture()
     const targets = this.scopes.searchTargets(session, turn, space, knowledgeBaseId)
-    if ('all_spaces' in targets) {
+    const searchAllSpaces = async () => {
       const result = await this.request('/integration/v1/knowledge/search', { query, all_spaces: true, include_shared: true })
       captured.assertCurrent()
       if (!Array.isArray(result.results)) throw new OpcError('INVALID_PLATFORM_RESPONSE')
@@ -228,6 +228,9 @@ export class OpcCore extends EventEmitter {
       })
       this.scopes.recordHits(session, turn, hits)
       return result
+    }
+    if ('all_spaces' in targets) {
+      return searchAllSpaces()
     }
     const turnScopes = this.scopes.scopesOf(session, turn)
     const resolvedTargets = turnScopes.length === 0 && knowledgeBaseId
@@ -260,6 +263,11 @@ export class OpcCore extends EventEmitter {
           mergedResults.push(hit)
         }
       }
+    }
+    if (mergedResults.length === 0 && options?.allowFallbackAllSpaces) {
+      this.scopes.end(session, turn)
+      const fallback = await searchAllSpaces()
+      return { ...fallback, fallback_all_spaces: true }
     }
     return resolvedTargets.length === 1 ? lastPayload : { ...lastPayload, results: mergedResults }
   }
