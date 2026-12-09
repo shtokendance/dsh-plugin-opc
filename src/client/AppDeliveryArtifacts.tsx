@@ -22,16 +22,7 @@ function getArtifactMeta(name: string, locale: ClientLocale): ArtifactMeta {
       description: translate(locale, "apps.artifacts.containsSourceCodeDependenciesDockerfileAn"),
     }
   }
-  if (name.endsWith('.zip') || name.includes('skill')) {
-    return {
-      title: translate(locale, "apps.artifacts.agentSkillPackage"),
-      badge: translate(locale, "apps.artifacts.aiSkillContract"),
-      pillClass: 'oa-pill-accent',
-      icon: 'sparkle',
-      description: translate(locale, "apps.artifacts.containsSkillMdViewSpecsAnd"),
-    }
-  }
-  if (name.includes('manifest')) {
+  if (name === 'delivery.json' || name.includes('manifest')) {
     return {
       title: translate(locale, "apps.artifacts.appContractMetadata"),
       badge: translate(locale, "apps.artifacts.manifest"),
@@ -144,7 +135,7 @@ export function AppDeliveryArtifacts({
               onClick={() => onOpenVerification(job)}
             >
               <AppIcon name="sparkle" size={13} />
-              <span>{t("apps.artifacts.verificationAndSkillSettings")}</span>
+              <span>{t("apps.artifacts.openDeployment")}</span>
             </button>
           )}
         </div>

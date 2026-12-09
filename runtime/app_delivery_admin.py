@@ -13,7 +13,6 @@ import struct
 import subprocess
 
 from app_delivery.scripts import delivery as d
-from app_delivery.scripts.invoke_api import read_skill_login
 from app_delivery_config import document, original_value
 from vendor import yaml
 
@@ -175,7 +174,7 @@ def validate_account_plan(source, contract, reuse_source_admin=False):
                   "管理员建表结构必须引用原应用源码中的 CREATE TABLE")
 
 
-def resolve_account(source, contract, reply=None, previous_markdown=""):
+def resolve_account(source, contract, reply=None):
     plan = contract.get("admin_account")
     if plan is None:
         return None
@@ -183,9 +182,7 @@ def resolve_account(source, contract, reply=None, previous_markdown=""):
     if plan.get("source"):
         login.update({key: original_account_field(source, ref) for key, ref in plan["source"].items()})
     else:
-        if not reply or reply.get("profile") != plan["profile"] or reply.get("mode") != plan["mode"]:
-            reply = read_skill_login(previous_markdown)
-        d.require(reply and reply.get("profile") == plan["profile"], "请先在改造会话中填写管理员账号和密码")
+        d.require(reply and reply.get("profile") == plan["profile"] and reply.get("mode") == plan["mode"], "请先在改造会话中填写管理员账号和密码")
         login.update({key: reply.get(key) for key in ("username", "password")})
     d.require(all(isinstance(login[key], str) and 0 < len(login[key]) <= 4096 and not re.search(r"[\r\n\0]", login[key])
                   for key in ("username", "password")), "管理员账号或密码格式无效")

@@ -16,6 +16,7 @@ import { Panel } from './Panel.tsx'
 import { OpcAccountLauncher, type OpcAccountLauncherProps } from './OpcAccountLauncher.tsx'
 import type { OpcApi } from './api.ts'
 import { registerAnalysisNavigation } from './app-analysis-navigation.tsx'
+import { OPC_MAIN_PANEL_SESSION_ID } from '../delivery-conversation.ts'
 import { bindDshLocaleRuntime, getActiveClientLocale, LocaleProvider, translate, type DshLocaleRuntime } from './i18n.tsx'
 import { modules, readWorkbenchPage, workbenchKind, type ModuleKind } from './Workbench.tsx'
 import { getWorkbenchName, setWorkbenchName, subscribeWorkbenchName, useWorkbenchName } from './workbench-name.ts'
@@ -93,7 +94,6 @@ function registerPanels(ctx: Context): void {
     appLocalArtifact: (...args) => unwrap(wire.appLocalArtifact!(...args)),
     appSaveLocalArtifact: (...args) => unwrap(wire.appSaveLocalArtifact!(...args)),
     appHandoff: (...args) => unwrap(wire.appHandoff!(...args)),
-    appSkillPreview: (...args) => unwrap(wire.appSkillPreview(...args)),
     appConfirmDeployment: (...args) => unwrap(wire.appConfirmDeployment(...args)),
     appPublish: (...args) => unwrap(wire.appPublish(...args)),
     appVerify: (...args) => unwrap(wire.appVerify(...args)),
@@ -103,14 +103,12 @@ function registerPanels(ctx: Context): void {
     appReopenDeployment: (...args) => unwrap(wire.appReopenDeployment(...args)),
     appCancelDeployment: (...args) => unwrap(wire.appCancelDeployment!(...args)),
     appVerifyWithOptions: (...args) => unwrap(wire.appVerifyWithOptions!(...args)),
-    appSetSkillEnabled: (...args) => unwrap(wire.appSetSkillEnabled!(...args)),
     appVersions: (...args) => unwrap(wire.appVersions!(...args)),
     appLogs: (...args) => unwrap(wire.appLogs!(...args)),
     appDeploymentLogs: (...args) => unwrap(wire.appDeploymentLogs!(...args)),
     appStorage: (...args) => unwrap(wire.appStorage!(...args)),
     appMetrics: (...args) => unwrap(wire.appMetrics!(...args)),
     appRecheck: (...args) => unwrap(wire.appRecheck!(...args)),
-    appSyncSkill: (...args) => unwrap(wire.appSyncSkill!(...args)),
     appRuntimeStatus: (...args) => unwrap(wire.appRuntimeStatus!(...args)),
     appRuntimeChange: (...args) => unwrap(wire.appRuntimeChange!(...args)),
     appUpdateConfig: (...args) => unwrap(wire.appUpdateConfig!(...args)),
@@ -187,7 +185,7 @@ function registerPanels(ctx: Context): void {
     <LocaleProvider>
       <Panel
         api={api}
-        sessionId="opc-main-panel"
+        sessionId={OPC_MAIN_PANEL_SESSION_ID}
         prepareAnalysisNavigation={prepareAnalysisNavigation}
         onOpenPluginDetail={onOpenPluginDetail}
       />

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -8,7 +7,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
-import { unzipSync } from 'fflate'
 import { AppDelivery, readAdminReply, worker, type AppDocument } from '../src/host/app-delivery.ts'
 import { ContextStore } from '../src/host/context.ts'
 import type { OpcCore } from '../src/host/core.ts'
@@ -34,7 +32,7 @@ function makeProposal(url: string, account: AppDocument, filenames: string[]) {
   }
 }
 
-test('chat credentials populate the delivery SQLite and power the generated Markdown skill', async () => {
+test('chat credentials populate the delivery SQLite and verify the running application', async () => {
   const home = await mkdtemp(join(tmpdir(), 'opc-admin-md-'))
   const source = join(home, 'source'), extracted = join(home, 'extracted')
   const contexts = new ContextStore()
@@ -110,25 +108,14 @@ test('chat credentials populate the delivery SQLite and power the generated Mark
     assert.equal(ready.status, 'ready', ready.error)
     assert.deepEqual(await readFile(join(source, 'data/app.db')), original)
     await run('tar', ['-xf', ready.artifacts['app.tar'], '-C', extracted])
-    const members = unzipSync(await readFile(ready.artifacts['skill.zip']))
-    assert.match(Buffer.from(members['SKILL.md']).toString(), new RegExp(password))
-    assert.ok(!Buffer.from(members['references/operations.json']).includes(password))
+    assert.equal(ready.artifacts['skill.zip'], undefined)
+    assert.doesNotMatch(await readFile(ready.artifacts['app-manifest.json'], 'utf8'), new RegExp(password))
     const payload = { artifactHash: ready.artifactHash, config: [] }
     const { confirmationToken } = await delivery.confirmDeployment(ready.id, payload, expected)
     await delivery.publish(ready.id, { ...payload, confirmationToken }, expected)
     const verified = await delivery.verify(ready.id, expected)
     assert.equal(verified.status, 'verified', verified.error)
-    assert.equal((await delivery.invoke(ready.id, 'lookup', {}, undefined, expected, async () => false)).status, 200)
-    const installedSkill = join(home, 'installed-skill')
-    for (const [name, bytes] of Object.entries(members)) {
-      const target = join(installedSkill, name)
-      await mkdir(join(target, '..'), { recursive: true })
-      await writeFile(target, bytes)
-    }
-    const result = await run('python3', [join(installedSkill, 'scripts/invoke_api.py'), '--operation', 'lookup'])
-    assert.equal(JSON.parse(result.stdout).ok, true)
-    assert.equal(logins, 3)
-    assert.equal(createHash('sha256').update(await readFile(ready.artifacts['skill.zip'])).digest('hex'), ready.hashes['skill.zip'])
+    assert.equal(logins, 1)
   } finally {
     server.close()
     await rm(home, { recursive: true, force: true })
@@ -156,7 +143,7 @@ test('existing account is reused without a reply and a new account can be writte
       const rev = 'revision'
       const result = await worker({ action: 'bundle', root, revision: rev, proposal: plan,
         ...(mode === 'create' ? { admin_reply: { profile: 'admin', mode, username, password } } : {}) })
-      assert.match(result.skill_markdown, new RegExp(password))
+      assert.equal(result.verification_credentials.APP_ADMIN_PASSWORD, password)
       const { stdout } = await run('tar', ['-xOf', join(root, rev, 'bundle/app.tar'), 'account.json'])
       assert.deepEqual(JSON.parse(stdout), { admin: { username, password }, other: true })
       assert.equal(await readFile(join(source, 'account.json'), 'utf8'), content)
@@ -193,7 +180,7 @@ test('the prepared SQLite can start from the application schema and cannot overw
       password: { path: 'data/app.db', table: 'admins', column: 'password' },
     } }, ['data'])
     const result = await worker({ action: 'bundle', root: other, revision: 'reused', proposal: reused })
-    assert.match(result.skill_markdown, new RegExp(password))
+    assert.equal(result.verification_credentials.APP_ADMIN_PASSWORD, password)
   } finally { await rm(home, { recursive: true, force: true }) }
 })
 
@@ -240,8 +227,8 @@ test('existing account source extracts literals from object properties, fallback
       },
     }, ['server.mjs'])
     const propResult = await worker({ action: 'bundle', root, revision: 'prop', proposal: propPlan })
-    assert.match(propResult.skill_markdown, /admin/)
-    assert.match(propResult.skill_markdown, /ChangeMe123!/)
+    assert.equal(propResult.verification_credentials.APP_ADMIN_USER, 'admin')
+    assert.equal(propResult.verification_credentials.APP_ADMIN_PASSWORD, 'ChangeMe123!')
 
     const fallbackPlan = makeProposal(url, {
       mode: 'existing',
@@ -251,7 +238,7 @@ test('existing account source extracts literals from object properties, fallback
       },
     }, ['server.mjs'])
     const fallbackResult = await worker({ action: 'bundle', root, revision: 'fallback', proposal: fallbackPlan })
-    assert.match(fallbackResult.skill_markdown, /FallbackPass#1/)
+    assert.equal(fallbackResult.verification_credentials.APP_ADMIN_PASSWORD, 'FallbackPass#1')
 
     const dynamicPlan = makeProposal(url, {
       mode: 'existing',
@@ -295,7 +282,8 @@ test('a shared auth rule preserves the route login and only one protected read i
     const result = await worker({ action: 'bundle', root, revision: 'ready', proposal: plan })
     assert.deepEqual(result.proposal.contract.apis.slice(0, 2).map((api: AppDocument) => api.auth.profile), ['admin', 'admin'])
     assert.deepEqual(result.proposal.contract.apis[1].auth.roles, ['auditor'])
-    assert.ok(result.summary.files['skill.zip'])
+    assert.ok(result.summary.files['app.tar'])
+    assert.equal(result.summary.files['skill.zip'], undefined)
 
     plan.contract.verification.cases = [{ operation: 'health', json_contains: { ok: true } }]
     await assert.rejects(worker({ action: 'validate', root, proposal: plan }), /verification\.cases.*lookup.*GET \/api\/lookup/)

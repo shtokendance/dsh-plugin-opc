@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import type { AppDeliveryJob, OpcApi, SourceDriftReport } from './api.ts'
+import type { NavigateToAnalysis } from './app-analysis-navigation.tsx'
 import { AppDiscoveryReport } from './AppDiscoveryReport.tsx'
 import { AppIcon, type AppIconName } from './AppIcon.tsx'
 import { translate, useI18n, type ClientLocale } from './i18n.tsx'
@@ -197,7 +198,7 @@ export function AppDeliveryReview({
   onReplaceSource?: () => void
   onNextStep?: () => void
   onInvalidate?: () => void
-  beginAnalysisNavigation?: () => ((job: AppDeliveryJob) => void) | undefined
+  beginAnalysisNavigation?: () => NavigateToAnalysis | undefined
   repairMode?: boolean
   footerMode?: 'inline' | 'external'
   onStepStateChange?: (state: { jobId: string; canContinue: boolean; triggerNext: () => void } | null) => void
@@ -207,6 +208,7 @@ export function AppDeliveryReview({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [loadError, setLoadError] = useState('')
+  const [navigationFailed, setNavigationFailed] = useState(false)
   const [dismissedError, setDismissedError] = useState('')
   const [handoff, setHandoff] = useState<{ prompt: string; source_path?: string } | null>(null)
   const [copied, setCopied] = useState(false)
@@ -221,6 +223,7 @@ export function AppDeliveryReview({
     setProtectedValues({})
     setInputResult('')
     setDismissedError('')
+    setNavigationFailed(false)
     setSyncModalOpen(false)
     setSyncModalError('')
     setSyncModalConflicts([])
@@ -964,9 +967,16 @@ export function AppDeliveryReview({
             )}
           </div>
           {job?.analysisSessionId && job.analysisSessionId !== sessionId && (
-            <button type="button" className="oa-btn oa-btn-sm" onClick={() => job && beginAnalysisNavigation?.()?.(job)}>
-              {t("apps.review.openLeftAnalysisChat")}
-            </button>
+            <div>
+              <button type="button" className="oa-btn oa-btn-sm" onClick={() => {
+                const navigate = beginAnalysisNavigation?.()
+                setNavigationFailed(!navigate)
+                navigate?.(job, () => setNavigationFailed(true))
+              }}>
+                {t("apps.review.openLeftAnalysisChat")}
+              </button>
+              {navigationFailed && <div role="alert" className="oa-hint">{t("apps.review.unableToOpenAnalysisChat")}</div>}
+            </div>
           )}
         </div>
       </div>

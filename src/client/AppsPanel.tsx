@@ -34,14 +34,13 @@ import { AppDeliveryConfig } from './AppDeliveryConfig.tsx'
 import { AppDeliveryReview } from './AppDeliveryReview.tsx'
 import type { PrepareAnalysisNavigation } from './app-analysis-navigation.tsx'
 import { AppIcon } from './AppIcon.tsx'
-import { AppSkillPreview } from './AppSkillPreview.tsx'
 import { toAppSlug } from './appSlug.ts'
 import { appsCss } from './appsStyles.ts'
 import { DEFAULT_PAGE_SIZE, Pagination, paginateItems, paginationStyles } from './Pagination.tsx'
 
 type ViewMode = 'list' | 'wizard' | 'detail' | 'backups'
 type WizardStep = 1 | 2 | 3 | 4
-type ConfigSubTab = 'configs' | 'skill' | 'dockerfile' | 'mounts'
+type ConfigSubTab = 'configs' | 'dockerfile' | 'mounts'
 type RuntimeOperation = {
   id: string
   kind: 'restart' | 'config' | 'restore' | 'baseline'
@@ -183,18 +182,14 @@ function triggerBrowserDownload(filename: string, base64: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-function jobStatusTone(status?: string, userDisabled?: boolean, locale: ClientLocale = 'zh'): { text: string; pillClass: string; spinning?: boolean } {
+function jobStatusTone(status?: string, locale: ClientLocale = 'zh'): { text: string; pillClass: string; spinning?: boolean } {
   switch (status) {
     case 'running':
       return { text: translate(locale, "apps.running"), pillClass: 'oa-pill-ok' }
     case 'verified':
-      return userDisabled
-        ? { text: translate(locale, "apps.skillDisabled"), pillClass: 'oa-pill-warn' }
-        : { text: translate(locale, "apps.liveAndSkillReady"), pillClass: 'oa-pill-ok' }
+      return { text: translate(locale, 'apps.deploymentVerified'), pillClass: 'oa-pill-ok' }
     case 'awaiting_page_verification':
       return { text: translate(locale, "apps.awaitingPageVerify"), pillClass: 'oa-pill-warn' }
-    case 'skill_disabled':
-      return { text: translate(locale, "apps.skillDisabled_2"), pillClass: 'oa-pill-warn' }
     case 'verification_failed':
       return { text: translate(locale, "apps.verifyFailed"), pillClass: 'oa-pill-danger' }
     case 'failed':
@@ -651,8 +646,8 @@ export function AppsPanel({
     step3Load.artifactHash === wizardJob?.artifactHash ? step3Load : undefined
   const step3Ready = currentStep3Load?.status === 'ready'
   const step3Loading = !step3Ready && currentStep3Load?.status !== 'failed'
-  const skillDrivenDelivery = wizardJob?.proposal?.delivery_format === 1
-  const configIssues = getConfigPublishIssues(configDrafts, wizardJob?.port ?? opcConfig.defaultPort, skillDrivenDelivery)
+  const structuredDelivery = wizardJob?.proposal?.delivery_format === 1
+  const configIssues = getConfigPublishIssues(configDrafts, wizardJob?.port ?? opcConfig.defaultPort, structuredDelivery)
   const hasConfigIssues = configIssues.size > 0
   const [jobResources, setJobResources] = useState<ResourceSummary[]>()
   const deploymentResources = jobResources ?? resources
@@ -667,7 +662,7 @@ export function AppsPanel({
     .map(mount => {
       const options = volumeOptions(mount)
       const selected = options.find(resource => resource.id === (storageBindings[mount.container_path] ?? mount.resource_id))
-      const fallback = skillDrivenDelivery ? undefined : options.find(resource => resource.is_default) ?? options[0]
+      const fallback = structuredDelivery ? undefined : options.find(resource => resource.is_default) ?? options[0]
       return [mount.container_path, (selected ?? fallback)?.id ?? '']
     }))
   const hasMissingStorage = volumeMounts.some(mount => !mount.container_path) || Object.values(storageSelections).some(id => !id)
@@ -1484,7 +1479,7 @@ export function AppsPanel({
   const handlePublishApp = async () => {
     if (!wizardJob || !step3Ready) return
     setWizardError(null)
-    if (getConfigPublishIssues(latestConfigDrafts.current, wizardJob.port ?? opcConfig.defaultPort, skillDrivenDelivery).size) {
+    if (getConfigPublishIssues(latestConfigDrafts.current, wizardJob.port ?? opcConfig.defaultPort, structuredDelivery).size) {
       setConfigSubTab('configs')
       return
     }
@@ -1860,30 +1855,6 @@ export function AppsPanel({
     }
   }
 
-  const handleSyncSkill = async (slug: string) => {
-    const request = detailLoad.current
-    setDetailBusy(true)
-    setDetailError(null)
-    setDetailNotice(null)
-    try {
-      if (!api.appSyncSkill) throw new Error('当前插件版本不支持手动同步技能到 OPC 线上平台')
-      const res = parseJson<{ ok?: boolean; catalog_skill_id?: string; skill_synced?: boolean }>(
-        await api.appSyncSkill(slug, contextId),
-        {},
-      )
-      if (request !== detailLoad.current) return
-      setDetailApp(current => current?.slug === slug
-        ? { ...current, skill_synced: res.skill_synced ?? true, catalog_skill_id: res.catalog_skill_id ?? current.catalog_skill_id }
-        : current)
-      setDetailNotice(t("apps.skillSyncedSuccess"))
-      void loadWorkspaceData(true)
-    } catch (error) {
-      if (request === detailLoad.current) setDetailError(readErrorMessage(error, '同步技能到 OPC 线上平台失败'))
-    } finally {
-      setDetailBusy(false)
-    }
-  }
-
   const handleSaveDetailConfig = async () => {
     if (!detailApp || !api.appUpdateConfig) return
     const portNum = Number.parseInt(editPort, 10)
@@ -1925,16 +1896,16 @@ export function AppsPanel({
             : await api.appVerify(activeJob.id, contextId)
           const verified = parseJson<AppDeliveryJob | null>(verifyRaw, null)
           if (verified?.status === 'verified') {
-            notice = '配置已更新并完成业务重新验证，本地应用技能已同步启用。'
+            notice = '配置已更新，业务核验通过。'
           } else if (verified?.status === 'awaiting_page_verification') {
-            notice = '配置已更新，需重新完成页面验收后启用本地应用技能。'
+            notice = '配置已更新，请重新完成页面验收。'
           } else if (verified?.status === 'failed') {
-            notice = `配置已更新，但本地技能自动重验未通过：${verified.error || '请在详情或向导第 4 步填写凭据重验。'}`
+            notice = `配置已更新，但应用核验未通过：${verified.error || '请在详情或向导第 4 步填写凭据重验。'}`
           } else {
-            notice = '配置已更新；本地应用技能需重新验证后启用。'
+            notice = '配置已更新，等待应用核验。'
           }
         } catch {
-          notice = '配置已更新；本地应用技能需在重新验证后启用。'
+          notice = '配置已更新，应用核验暂未完成。'
         }
       }
       setDetailNotice(notice)
@@ -1965,28 +1936,15 @@ export function AppsPanel({
         ok?: boolean
         active_version?: number
         current_version?: number
-        skill_enabled?: boolean
         verification?: { status?: string; detail?: string }
         job_id?: string
       }>(raw, {})
       setRollbackTarget(null)
       setRollbackReason('')
       const restored = `已回滚至 v${res.active_version ?? res.current_version ?? rollbackTarget.version}`
-      if (['awaiting_page_verification', 'probe-warning'].includes(res.verification?.status ?? '') && res.job_id) {
-        const next = res.verification?.status === 'awaiting_page_verification' ? '请确认页面可用' : '请补充业务验证'
-        setDetailNotice(`${restored}，${next}`)
-        const job = await refreshWizardJob(res.job_id)
-        if (job) {
-          await resumeWizardJob(job, 4)
-          setWizardNotice(`${restored}，${next}`)
-          return
-        }
-      } else {
-        const skillStatus = res.skill_enabled ? '业务验证已通过，技能可用'
-          : res.verification?.status === 'verified-rolled-back' ? '业务验证已通过，技能仍保持停用'
-          : res.verification?.detail || '应用技能尚未通过业务验证'
-        setDetailNotice(`${restored}。 ${skillStatus}`)
-      }
+      setDetailNotice(res.verification?.status === 'probe-warning'
+        ? res.verification.detail || '平台已执行回滚，线上状态待复核'
+        : `${restored}，应用运行状态已核验`)
       await openAppDetail(detailApp.slug, 'versions', true)
       void loadWorkspaceData(true)
     } catch (error) {
@@ -2082,7 +2040,7 @@ export function AppsPanel({
       )}
 
       {resumableJob && resumableJob.id !== linkedJob?.id && (() => {
-        const tone = jobStatusTone(resumableJob.status, resumableJob.userDisabled)
+        const tone = jobStatusTone(resumableJob.status, locale)
         return (
           <div className="oa-draft-banner">
             <div style={{ minWidth: 0, flex: 1 }}>
@@ -2097,7 +2055,7 @@ export function AppsPanel({
               </div>
               <p className="oa-hint" style={{ marginTop: 4 }}>
                 {resumableJob.status === 'awaiting_page_verification'
-                  ? '容器与接口检查已就绪，请打开应用页面确认后启用智能体技能。'
+                  ? '容器与接口检查已就绪，请打开应用页面确认。'
                   : resumableJob.error || resumableJob.analysis_failure || '可从上次进度继续办理或调整源码方案。'}
               </p>
             </div>
@@ -2136,7 +2094,7 @@ export function AppsPanel({
         return <>
         <div className="oa-apps-grid">
           {pageApps.map(app => {
-            const tone = jobStatusTone(app.status, undefined, locale)
+            const tone = jobStatusTone(app.status, locale)
             const readOnly = app.can_manage !== true
             const isFailed = app.status === 'failed' || app.status === 'unhealthy'
             const matchingJob = findAppJob(jobs, app)
@@ -2182,12 +2140,6 @@ export function AppsPanel({
                       </>
                     ) : <span>{t("apps.none")}</span>}
                   </div>
-                  {!readOnly && (
-                    <div className="oa-app-card-row">
-                      <span><AppIcon name="sparkle" size={13} />{t("apps.localSkill")}</span>
-                      <code className="oa-code" title={app.skill_name || `app-${app.slug}`}>{app.skill_name || `app-${app.slug}`}</code>
-                    </div>
-                  )}
                 </div>
 
                 {isFailed && app.error_message && (
@@ -2677,13 +2629,6 @@ export function AppsPanel({
                     </button>
                     <button
                       type="button"
-                      className={`oa-segmented-btn ${configSubTab === 'skill' ? 'active' : ''}`}
-                      onClick={() => setConfigSubTab('skill')}
-                    >
-                      {t("apps.appSkill")}
-                    </button>
-                    <button
-                      type="button"
                       className={`oa-segmented-btn ${configSubTab === 'dockerfile' ? 'active' : ''}`}
                       onClick={() => setConfigSubTab('dockerfile')}
                     >
@@ -2776,7 +2721,7 @@ export function AppsPanel({
                     resources={deploymentResources}
                     lockedPort={wizardJob.port ?? opcConfig.defaultPort}
                     publishIssues={configIssues}
-                    skillDriven={skillDrivenDelivery}
+                    structuredDelivery={structuredDelivery}
                     readOnly={wizardBusy}
                     onChange={handleStep3ConfigsChange}
                   />
@@ -2877,7 +2822,7 @@ export function AppsPanel({
                                       scheduleDraftSave(wizardJob, configDrafts, versionNote, next)
                                     }}
                                   >
-                                    {(skillDrivenDelivery || options.length === 0) && (
+                                    {(structuredDelivery || options.length === 0) && (
                                       <option value="" disabled>{options.length > 0 ? t("apps.selectStorageResource")
                                         : mount.kind === 'sqlite' ? t("apps.awaitingAdminLocalDiskVolume") : t("apps.awaitingAdminStorageConfig")}</option>
                                     )}
@@ -2918,7 +2863,6 @@ export function AppsPanel({
                 </div>
               )}
 
-              {step3Ready && configSubTab === 'skill' && <AppSkillPreview api={api} contextId={contextId} job={wizardJob} />}
 
               {step3Ready && configSubTab === 'dockerfile' && (
                 <section className="oa-subcard oa-dockerfile-panel" aria-label={t("apps.buildDockerfile")}>
@@ -3267,7 +3211,7 @@ export function AppsPanel({
       )
     }
 
-    const tone = jobStatusTone(detailApp.status, undefined, locale)
+    const tone = jobStatusTone(detailApp.status, locale)
     const readOnly = detailApp.can_manage !== true
     const lastHealthCheck = detailHealthCheck?.slug === detailApp.slug ? detailHealthCheck : null
     const runtimeLogFailure = detectRuntimeLogFailure(detailLogsData.runtime)
@@ -3288,7 +3232,7 @@ export function AppsPanel({
       storage: t("apps.storage"),
       versions: t("apps.versions_2", { n: visibleVersions.length }),
       logs: t("apps.logsAndDockerfile"),
-      artifacts: t("apps.capabilitiesAndSkill"),
+      artifacts: t("apps.deploymentRecords"),
       ...(showResourceDashboard ? { resources: t("apps.resourceDashboard") } : {}),
     }
 
@@ -3486,35 +3430,6 @@ export function AppsPanel({
             className={logView ? 'oa-detail-tab-panel oa-detail-log-panel' : 'oa-detail-tab-panel'}>
           {detailTab === 'artifacts' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-              <div className="oa-form-card" style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <strong style={{ fontSize: 14, color: '#0f172a' }}>{t("apps.agentSkill")}</strong>
-                    <span className="oa-code">{detailApp.skill_name || `app-${detailApp.slug}`}</span>
-                    {detailApp.skill_synced !== undefined && (
-                      <span className={`oa-pill ${detailApp.skill_synced ? 'oa-pill-ok' : 'oa-pill-warn'}`}>
-                        {detailApp.skill_synced ? t("apps.synced") : t("apps.pendingSync")}
-                      </span>
-                    )}
-                  </div>
-                  <div className="oa-hint">
-                    {detailApp.skill_synced
-                      ? t("apps.installedLocallyReadyToInvokeIn")
-                      : t("apps.skillSyncsAutomaticallyAfterPageVerificati")}
-                  </div>
-                </div>
-                {!readOnly && detailApp.skill_synced === false && api.appSyncSkill && (
-                  <button
-                    type="button"
-                    className="oa-btn oa-btn-sm oa-btn-primary"
-                    disabled={detailBusy}
-                    onClick={() => void handleSyncSkill(detailApp.slug)}
-                  >
-                    <AppIcon name="sparkle" size={13} />
-                    <span>{detailBusy ? t("apps.syncingToOpcPlatform") : t("apps.syncToOpcPlatform")}</span>
-                  </button>
-                )}
-              </div>
               <AppDeliveryArtifacts
                 api={api}
                 contextId={contextId}
@@ -3913,7 +3828,7 @@ export function AppsPanel({
             <div className="oa-form-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div className="oa-subcard-head" style={{ marginBottom: 0 }}>
                 <span>交付版本与制品归档</span>
-                <span className="oa-hint">{readOnly ? t("apps.readOnlyViewHint") : '可下载源码包和技能包，也可以用历史源码发起更新'}</span>
+                <span className="oa-hint">{readOnly ? t("apps.readOnlyViewHint") : '可下载历史源码包，也可从历史源码发起更新'}</span>
               </div>
 
               {rollbackTarget && (
@@ -3963,38 +3878,40 @@ export function AppsPanel({
                           <strong style={{ fontSize: 13.5, color: '#0f172a' }}>v{ver.version}</strong>
                           {currentVersion(ver) && <span className="oa-pill oa-pill-ok">{t("apps.running_2")}</span>}
                           {ver.status === 'failed' && <span className="oa-pill oa-pill-danger">{t("apps.failedNotLive")}</span>}
-                          {ver.status && ver.status !== 'failed' && !currentVersion(ver) && <span className="oa-pill">{jobStatusTone(ver.status, undefined, locale).text}</span>}
+                          {ver.status && ver.status !== 'failed' && !currentVersion(ver) && <span className="oa-pill">{jobStatusTone(ver.status, locale).text}</span>}
                           <span className="oa-hint">{formatDateTime(ver.created_at)}</span>
                           {ver.deployed_by && <span className="oa-hint">{t("apps.by")}{ver.deployed_by}</span>}
                         </div>
 
-                        {!currentVersion(ver) && ver.status === 'running' && !readOnly && (requiresAIUpdate || ver.download_urls?.['delivery.json'] || api.appRollback) && (
-                          <button
-                            type="button"
-                            className="oa-btn oa-btn-xs oa-btn-accent-soft"
-                            disabled={detailBusy}
-                            onClick={() => {
-                              if (requiresAIUpdate || ver.download_urls?.['delivery.json']) {
+                        {!currentVersion(ver) && ver.status === 'running' && !readOnly && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                            {(requiresAIUpdate || ver.download_urls?.['delivery.json']) && (
+                              <button type="button" className="oa-btn oa-btn-xs" disabled={detailBusy} onClick={() => {
                                 const local = jobs.find(job => job.slug === detailApp.slug && job.published && job.version === ver.version)
                                 startWizardNew(detailApp, local, true)
-                                setWizardNotice(
-                                  t("apps.startingUpdateFromVSourceAi", { version: ver.version, extra: local ? '' : t("apps.pleaseImportTheSourceOfThat") })
-                                )
-                              } else if (api.appRollback) {
+                                setWizardNotice(t("apps.startingUpdateFromVSourceAi", {
+                                  version: ver.version, extra: local ? '' : t("apps.pleaseImportTheSourceOfThat"),
+                                }))
+                              }}>
+                                {t("apps.updateFromThisVersion")}
+                              </button>
+                            )}
+                            {api.appRollback && (
+                              <button type="button" className="oa-btn oa-btn-xs oa-btn-accent-soft" disabled={detailBusy} onClick={() => {
                                 setRollbackTarget(ver)
                                 setRollbackReason('')
-                              }
-                            }}
-                          >
-                            {requiresAIUpdate || ver.download_urls?.['delivery.json'] ? t("apps.updateFromThisVersion") : t("apps.rollbackToThisVersion")}
-                          </button>
+                              }}>
+                                {t("apps.rollbackToThisVersion")}
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
 
                       {ver.version_note && <div style={{ fontSize: 12.5, color: '#334155', marginBottom: 8 }}>{ver.version_note}</div>}
 
                       {!readOnly && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                        {ver.app_tar_key && (
+                        {(ver.has_app_tar || ver.app_tar_key) && (
                           <button
                             type="button"
                             className="oa-btn oa-btn-xs"
@@ -4003,17 +3920,6 @@ export function AppsPanel({
                             }
                           >
                             app.tar{ver.app_tar_size ? ` (${formatFileSize(ver.app_tar_size)})` : ''}
-                          </button>
-                        )}
-                        {ver.skill_zip_key && (
-                          <button
-                            type="button"
-                            className="oa-btn oa-btn-xs"
-                            onClick={() =>
-                              void handleDownloadPlatformArtifact(detailApp.slug, { version: ver.version, artifact: 'skill.zip' }, `v${ver.version} skill.zip`)
-                            }
-                          >
-                            skill.zip{ver.skill_zip_size ? ` (${formatFileSize(ver.skill_zip_size)})` : ''}
                           </button>
                         )}
                         {ver.dockerfile_key && (

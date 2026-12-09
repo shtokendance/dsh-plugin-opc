@@ -2390,8 +2390,8 @@ def enrich_contract_and_discovery_report(source: Path, data: dict, proposal: dic
 
     transformation_report = {
         "headline": (
-            f"已完成容器化改造与全量技能生成：新增 {len(added_files)} 个文件、修改 {len(modified_files)} 个文件、删减 0 个文件；"
-            f"完整收录 {len(existing_pages)} 个页面与 {len(existing_apis)} 个 API 接口。"
+            f"已准备容器化改造：新增 {len(added_files)} 个文件、修改 {len(modified_files)} 个文件、删减 0 个文件；"
+            f"识别到 {len(existing_pages)} 个页面与 {len(existing_apis)} 个 API 接口。"
         ),
         "added_files": added_files,
         "modified_files": modified_files,
@@ -2399,13 +2399,6 @@ def enrich_contract_and_discovery_report(source: Path, data: dict, proposal: dic
         "dockerfile_summary": discovery_report["foundation_and_container"]["dockerfile_action"],
         "storage_summary": discovery_report["storage_and_database"]["storage_migration_plan"],
         "health_check": "平台确认目标版本运行，探测应用现有入口",
-        "skill_summary": {
-            "skill_name": f"app-{data.get('slug', '')}",
-            "page_count": len(existing_pages),
-            "api_count": len(existing_apis),
-            "read_api_count": discovery_report["apis_overview"]["read_count"],
-            "write_api_count": discovery_report["apis_overview"]["write_count"],
-        },
     }
 
     proposal["discovery_report"] = discovery_report
@@ -2421,7 +2414,7 @@ def enrich_contract_and_discovery_report(source: Path, data: dict, proposal: dic
         proposal["summary"] = (
             f"【确认已生效】已按你的要求（{latest_fb_one_line}）更新改造方案，无需重复摸底分析。\n"
             f"【改造结果】共新增 {len(added_files)} 个文件、修改 {len(modified_files)} 个文件（{discovery_report['foundation_and_container']['dockerfile_action']}）。\n"
-            f"【数据与技能】{transformation_report['storage_summary']}；已生成应用技能 app-{data.get('slug', '')}（收录 {len(existing_pages)} 个页面、{len(existing_apis)} 个后端接口）。"
+            f"【数据与存储】{transformation_report['storage_summary']}。"
         )
     elif len(raw_summary) > 80 and "\n" not in raw_summary:
         purpose_short = (contract.get("description") or raw_summary.split("。")[0]).replace("第一步发现：", "").strip()
@@ -2432,7 +2425,7 @@ def enrich_contract_and_discovery_report(source: Path, data: dict, proposal: dic
             f"【接口与页面】共识别 {len(existing_apis)} 个后端 API 接口、{len(existing_pages)} 个前端页面/业务视图\n"
             f"【登录与鉴权】{discovery_report['auth_and_credentials']['page_auth']}；{discovery_report['auth_and_credentials']['api_auth']}\n"
             f"【数据与存储】{discovery_report['storage_and_database']['storage_migration_plan']}\n"
-            f"【改造与技能】{discovery_report['foundation_and_container']['dockerfile_action']}（拟新增 {len(added_files)} 项、修改 {len(modified_files)} 项文件），全量生成 app-{data.get('slug', '')} 技能"
+            f"【改造】{discovery_report['foundation_and_container']['dockerfile_action']}（拟新增 {len(added_files)} 项、修改 {len(modified_files)} 项文件）"
         )
 
     return proposal

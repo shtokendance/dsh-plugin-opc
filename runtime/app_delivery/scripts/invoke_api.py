@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
 """Invoke a documented application operation without embedding credentials."""
 
-import argparse
 from email.message import Message
 import io
 import json
 import math
 import os
-from pathlib import Path
 import re
-import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -86,12 +83,6 @@ def valid_origin(value):
     return u
 
 
-def read_json(value, filename):
-    if filename:
-        return json.load(sys.stdin) if filename == "-" else json.loads(Path(filename).read_text(encoding="utf-8"))
-    return json.loads(value)
-
-
 def validate_basic(value, schema, label):
     """Validate common JSON shapes, not the whole JSON Schema standard."""
     types = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "object": dict, "array": list, "null": type(None)}
@@ -120,33 +111,6 @@ def validate_basic(value, schema, label):
     if isinstance(value, list) and isinstance(schema.get("items"), dict):
         for item in value:
             validate_basic(item, schema["items"], label + "[]")
-
-
-def read_skill_login(markdown):
-    match = re.search(r"^<!-- opc-admin-login -->\n```json\n([^\r\n]+)\n```$", markdown, re.M)
-    if not match:
-        return None
-    login = json.loads(match[1])
-    if not isinstance(login, dict) or set(login) != {"profile", "username", "password"} or not all(isinstance(v, str) and v for v in login.values()):
-        raise ValueError("技能 Markdown 中的管理员账号格式无效")
-    return login
-
-
-def skill_login_credentials(contract, markdown, operation, credential_env):
-    login = read_skill_login(markdown)
-    if login is None:
-        return credential_env
-    auth = next((api.get("auth", {}) for api in contract["apis"] if api["id"] == operation), {})
-    if auth.get("profile") != login["profile"]:
-        return credential_env
-    profile = contract.get("auth_profiles", {}).get(login["profile"], {})
-    if not profile.get("username_env") or not profile.get("password_env"):
-        raise ValueError("技能 Markdown 中的管理员账号缺少对应登录方式")
-    values = dict(credential_env)
-    for key in (auth.get("env"), profile.get("token_env")):
-        values.pop(key, None)
-    values.update({profile["username_env"]: login["username"], profile["password_env"]: login["password"]})
-    return values
 
 
 def login_method(profile):
@@ -352,42 +316,3 @@ def execute(contract, operation, params, body=None, approve_write=False, credent
             return exc.code, exc.headers.get("Content-Type", ""), exc.read(100_000_001)
         finally:
             exc.close()
-
-
-def main():
-    for stream in (sys.stdin, sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            try:
-                stream.reconfigure(encoding="utf-8", errors="replace")
-            except Exception:
-                pass
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--operation", required=True)
-    group = parser.add_mutually_exclusive_group()
-    group.add_argument("--params", default="{}")
-    group.add_argument("--params-file")
-    parser.add_argument("--body-file")
-    parser.add_argument("--approve-write", action="store_true")
-    args = parser.parse_args()
-    try:
-        root = Path(__file__).resolve().parents[1]
-        if (root / ".work-delivery-pending").exists():
-            raise ValueError("Work application deployment has not passed verification; this skill is disabled")
-        contract = json.loads((root / "references/operations.json").read_text(encoding="utf-8"))
-        params = read_json(args.params, args.params_file)
-        body = read_json("null", args.body_file)
-        md = root / "SKILL.md"
-        credentials = skill_login_credentials(contract, md.read_text(encoding="utf-8") if md.is_file() else "", args.operation, os.environ)
-        status, content_type, content = execute(contract, args.operation, params, body, args.approve_write, credentials)
-        if len(content) > 100_000_000:
-            raise ValueError("response exceeds 100 MB; narrow the query")
-        print(content.decode("utf-8", errors="replace"))
-        return 0 if 200 <= status < 300 else 1
-    except (ValueError, KeyError, OSError, urllib.error.URLError) as exc:
-        # Avoid logging request objects, credential values, or credential-bearing URLs.
-        print("Invocation failed: " + (str(exc) if isinstance(exc, ValueError) else type(exc).__name__), file=sys.stderr)
-        return 2
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

@@ -149,13 +149,11 @@ export interface AppVersionItem {
   resource_ids?: string[]
   apis_summary?: { id: string; method: string; path: string; purpose?: string; effect?: string }[]
   pages_summary?: { path: string; purpose?: string }[]
-  catalog_skill_id?: string
   artifact_bucket?: string
   artifact_prefix?: string
+  has_app_tar?: boolean
   app_tar_key?: string
   app_tar_size?: number
-  skill_zip_key?: string
-  skill_zip_size?: number
   dockerfile_key?: string
   manifest_key?: string
   download_urls?: Record<string, string>
@@ -185,9 +183,6 @@ export interface DeployedApp {
   resource_ids?: string[]
   storage_mounts?: AppStorageMountDetail[]
   config_fingerprint?: string
-  skill_name?: string
-  catalog_skill_id?: string
-  skill_synced?: boolean
   build_log?: string
   error_message?: string
   created_by?: string
@@ -270,7 +265,6 @@ export interface AppDeliveryJob {
   published?: boolean
   pagesVerified?: boolean
   pages_verified?: boolean
-  userDisabled?: boolean
   resources?: ResourceSummary[]
   artifacts?: Record<string, string>
   runtime_configs?: AppConfigItem[]
@@ -308,7 +302,6 @@ export interface AppDeliveryJob {
       resources?: { id?: string; type?: string; purpose?: string; env?: string[]; current_hint?: string }[]
       storage_mounts?: AppStorageMountDetail[]
       verification_credential_fields?: { key: string; kind: 'username' | 'password' | 'session' }[]
-      has_embedded_admin?: boolean
       verification?: { cases?: { operation: string; status?: number; params?: Record<string, unknown>; body?: unknown; json_contains?: unknown }[] }
       apis?: { id: string; purpose: string; method: string; path: string; effect?: string; auth?: { type?: string; env?: string; header?: string } }[]
       pages?: { path: string; purpose: string; actions?: string[] }[]
@@ -366,12 +359,10 @@ export interface OpcApi {
   appLocalArtifact?(id: string, filename: string, context: string): Promise<string>
   appSaveLocalArtifact?(id: string, filename: string, context: string): Promise<string>
   appHandoff?(id: string, context: string): Promise<string>
-  appSkillPreview(id: string, context: string): Promise<string>
   appConfirmDeployment(id: string, input: string, context: string): Promise<string>
   appPublish(id: string, confirmation: string, context: string): Promise<string>
   appVerify(id: string, context: string): Promise<string>
   appVerifyWithOptions?(id: string, optionsJson: string, context: string): Promise<string>
-  appSetSkillEnabled?(id: string, enabled: boolean, context: string): Promise<void>
   appResources(context: string): Promise<string>
   appDetails(slug: string, context: string): Promise<string>
   appVersions?(slug: string, context: string): Promise<string>
@@ -382,7 +373,6 @@ export interface OpcApi {
   appStorage?(slug: string, context: string): Promise<string>
   appMetrics?(slug: string, context: string): Promise<string>
   appRecheck?(slug: string, context: string): Promise<string>
-  appSyncSkill?(slug: string, context: string): Promise<string>
   appRuntimeStatus?(slug: string, context: string): Promise<string>
   appRuntimeChange?(slug: string, commandJson: string, context: string): Promise<string>
   appUpdateConfig?(slug: string, bodyJson: string, context: string): Promise<string>

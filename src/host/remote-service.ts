@@ -261,8 +261,6 @@ export class OpcRemoteService extends TypertRemoteService {
   @Remote
   async appHandoff(id: string, expectedContextId: string): Promise<string> { return JSON.stringify(await this.delivery.handoff(id, expectedContextId)) }
   @Remote
-  async appSkillPreview(id: string, expectedContextId: string): Promise<string> { return JSON.stringify(await this.delivery.skillPreview(id, expectedContextId)) }
-  @Remote
   async appConfirmDeployment(id: string, inputJson: string, expectedContextId: string): Promise<string> { return JSON.stringify(await this.delivery.confirmDeployment(id, JSON.parse(inputJson), expectedContextId)) }
   @Remote
   async appPublish(id: string, confirmationJson: string, expectedContextId: string): Promise<string> { return JSON.stringify(await this.delivery.publish(id, JSON.parse(confirmationJson), expectedContextId)) }
@@ -270,8 +268,6 @@ export class OpcRemoteService extends TypertRemoteService {
   async appVerify(id: string, expectedContextId: string): Promise<string> { return JSON.stringify(await this.delivery.verify(id, expectedContextId)) }
   @Remote
   async appVerifyWithOptions(id: string, optionsJson: string, expectedContextId: string): Promise<string> { return JSON.stringify(await this.delivery.verify(id, expectedContextId, optionsJson ? JSON.parse(optionsJson) : undefined)) }
-  @Remote
-  async appSetSkillEnabled(id: string, enabled: boolean, expectedContextId: string): Promise<void> { await this.delivery.setSkillEnabled(id, enabled, expectedContextId) }
   @Remote
   async appResources(expectedContextId: string): Promise<string> { return JSON.stringify(await this.delivery.platform('/resources', expectedContextId)) }
   @Remote
@@ -294,9 +290,6 @@ export class OpcRemoteService extends TypertRemoteService {
       resource_ids: detail.resource_ids ?? [],
       storage_mounts: detail.storage_mounts ?? [],
       config_fingerprint: detail.config_fingerprint,
-      skill_name: detail.skill_name,
-      catalog_skill_id: detail.catalog_skill_id,
-      skill_synced: detail.skill_synced,
       build_log: detail.build_log,
       error_message: detail.error_message,
       created_by: detail.created_by,
@@ -325,8 +318,6 @@ export class OpcRemoteService extends TypertRemoteService {
   }
   @Remote
   async appRecheck(slug: string, expectedContextId: string): Promise<string> { return JSON.stringify(await this.delivery.recheck(slug, expectedContextId)) }
-  @Remote
-  async appSyncSkill(slug: string, expectedContextId: string): Promise<string> { return JSON.stringify(await this.delivery.syncSkill(slug, expectedContextId)) }
   @Remote
   async appRuntimeStatus(slug: string, expectedContextId: string): Promise<string> {
     return JSON.stringify(await this.delivery.runtimeManagement(slug, expectedContextId))
