@@ -10,6 +10,17 @@ export type RequestApproval = (prompt: ApprovalPrompt) => Promise<ApprovalOutcom
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 }
+function mcpErrorMessage(code: string): string | undefined {
+  switch (code) {
+    case 'MCP_INVOCATION_DENIED': return 'MCP 工具调用被拒绝：请确认审批状态或将底部权限模式保持在“工作区内修改”并点击允许。'
+    case 'INVOCATION_UNKNOWN_OUTCOME': return 'MCP 调用结果未知（可能已超时或网络中断），为避免重复提交写操作，请先核实结果后再手动重试。'
+    case 'MCP_INVOCATION_FAILED': return 'MCP 工具执行失败，请检查传入参数或联系管理员排查上游服务日志。'
+    case 'MCP_INVOCATION_CANCELLED': return 'MCP 工具调用已取消。'
+    case 'MCP_OAUTH_REQUIRED': return '该 MCP 服务需要额外的 OAuth 授权，请先在工作台完成授权后再试。'
+    case 'SPACE_FORBIDDEN': return '当前账号无权访问目标空间的 MCP 服务，请核对所选空间或重新 @ 选择服务。'
+    default: return undefined
+  }
+}
 function checked(response: PlatformResponse): Record<string, unknown> {
   if (response.status >= 400) {
     const error = record(response.body.error)
@@ -18,7 +29,7 @@ function checked(response: PlatformResponse): Record<string, unknown> {
     const requestId = typeof found === 'string' && /^[\w-]{1,80}$/u.test(found) ? found : undefined
     const message = code === '1003'
       ? `找不到 MCP 服务或调用记录（1003）。请核对服务及所属空间。${requestId ? ` 请求编号 ${requestId}` : ''}`
-      : undefined
+      : mcpErrorMessage(code)
     throw new OpcError(code, message, requestId)
   }
   return response.body
@@ -34,7 +45,7 @@ export class McpBridge {
   async invoke(input: { serviceId: string; toolName: string; arguments?: Record<string, unknown>; contextId?: string; tenantId?: string }, approve: RequestApproval, signal?: AbortSignal): Promise<unknown> {
     const captured = this.auth.contexts.capture(input.contextId)
     const targetTenant = input.tenantId || captured.context.tenant
-    if (!captured.context.spaces.includes(targetTenant)) throw new OpcError('SPACE_FORBIDDEN')
+    if (!captured.context.spaces.includes(targetTenant)) throw new OpcError('SPACE_FORBIDDEN', mcpErrorMessage('SPACE_FORBIDDEN'))
     const combined = AbortSignal.any([captured.signal, AbortSignal.timeout(this.options.timeoutMs), ...(signal ? [signal] : [])])
     const tenant = encodeURIComponent(targetTenant)
     let submitted = false
@@ -65,31 +76,31 @@ export class McpBridge {
           }),
         ])
         captured.assertCurrent(); combined.throwIfAborted()
-        if (outcome !== 'allowed-once' && outcome !== 'rejected') throw new OpcError('INVOCATION_UNKNOWN_OUTCOME')
+        if (outcome !== 'allowed-once' && outcome !== 'rejected') throw new OpcError('INVOCATION_UNKNOWN_OUTCOME', mcpErrorMessage('INVOCATION_UNKNOWN_OUTCOME'))
         const decided = checked(await request(`${path}/decision?tenant=${tenant}`, { decision: outcome === 'allowed-once' ? 'approve' : 'deny', args_digest: current.args_digest, policy_version: current.policy_version }))
         captured.assertCurrent()
-        if (outcome === 'rejected') throw new OpcError('MCP_INVOCATION_DENIED')
+        if (outcome === 'rejected') throw new OpcError('MCP_INVOCATION_DENIED', mcpErrorMessage('MCP_INVOCATION_DENIED'))
         current = invocation(decided)
       }
       if (typeof id !== 'string') {
-        if (response.status !== 200) throw new OpcError('INVOCATION_UNKNOWN_OUTCOME')
+        if (response.status !== 200) throw new OpcError('INVOCATION_UNKNOWN_OUTCOME', mcpErrorMessage('INVOCATION_UNKNOWN_OUTCOME'))
         return body.result ?? body.data ?? body
       }
       for (;;) {
         captured.assertCurrent(); combined.throwIfAborted()
         switch (current.status) {
           case 'succeeded': return current.result
-          case 'failed': throw new OpcError('MCP_INVOCATION_FAILED')
-          case 'cancelled': throw new OpcError('MCP_INVOCATION_CANCELLED')
-          case 'denied': throw new OpcError('MCP_INVOCATION_DENIED')
-          case 'unknown_outcome': throw new OpcError('INVOCATION_UNKNOWN_OUTCOME')
-          case 'waiting_oauth': throw new OpcError('MCP_OAUTH_REQUIRED')
+          case 'failed': throw new OpcError('MCP_INVOCATION_FAILED', mcpErrorMessage('MCP_INVOCATION_FAILED'))
+          case 'cancelled': throw new OpcError('MCP_INVOCATION_CANCELLED', mcpErrorMessage('MCP_INVOCATION_CANCELLED'))
+          case 'denied': throw new OpcError('MCP_INVOCATION_DENIED', mcpErrorMessage('MCP_INVOCATION_DENIED'))
+          case 'unknown_outcome': throw new OpcError('INVOCATION_UNKNOWN_OUTCOME', mcpErrorMessage('INVOCATION_UNKNOWN_OUTCOME'))
+          case 'waiting_oauth': throw new OpcError('MCP_OAUTH_REQUIRED', mcpErrorMessage('MCP_OAUTH_REQUIRED'))
         }
         await delay(this.options.pollMs, undefined, { signal: combined })
         current = invocation(checked(await request(`/integration/v1/mcp/invocations/${encodeURIComponent(id)}?tenant=${tenant}`)))
       }
     } catch (error) {
-      if (submitted && (combined.aborted || !(error instanceof OpcError))) throw new OpcError('INVOCATION_UNKNOWN_OUTCOME')
+      if (submitted && (combined.aborted || !(error instanceof OpcError))) throw new OpcError('INVOCATION_UNKNOWN_OUTCOME', mcpErrorMessage('INVOCATION_UNKNOWN_OUTCOME'))
       throw error
     }
   }

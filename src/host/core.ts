@@ -12,6 +12,7 @@ export class OpcCore extends EventEmitter {
   readonly scopes: KnowledgeScopes
   readonly mcp: McpBridge
   #mcpServiceTenants = new Map<string, string>()
+  #mcpServiceNames = new Map<string, string>()
   constructor(readonly auth: AuthManager, home: string) {
     super()
     this.installer = new SkillInstaller(home)
@@ -24,12 +25,15 @@ export class OpcCore extends EventEmitter {
     this.mcp = new McpBridge(auth)
     let epoch = auth.contexts.epoch
     auth.on('change', () => {
-      if (epoch !== auth.contexts.epoch) { epoch = auth.contexts.epoch; this.scopes.clear(); this.#mcpServiceTenants.clear(); this.emit('skills-changed') }
+      if (epoch !== auth.contexts.epoch) { epoch = auth.contexts.epoch; this.scopes.clear(); this.#mcpServiceTenants.clear(); this.#mcpServiceNames.clear(); this.emit('skills-changed') }
       this.emit('change')
     })
   }
   resolveMcpServiceTenant(serviceId: string): string | undefined {
     return this.#mcpServiceTenants.get(serviceId)
+  }
+  resolveMcpServiceName(serviceId: string): string | undefined {
+    return this.#mcpServiceNames.get(serviceId)
   }
   async request(path: string, body?: unknown): Promise<Record<string, unknown>> {
     const captured = this.auth.contexts.capture()
@@ -114,10 +118,13 @@ export class OpcCore extends EventEmitter {
       deduped.push(svc)
     }
     this.#mcpServiceTenants.clear()
+    this.#mcpServiceNames.clear()
     for (const svc of deduped) {
       const id = String(svc.service_id ?? '')
       const tid = String(svc.tenant_id ?? captured.context.tenant)
+      const svcName = typeof svc.name === 'string' ? svc.name.trim() : ''
       if (id && !this.#mcpServiceTenants.has(id)) this.#mcpServiceTenants.set(id, tid)
+      if (id && svcName && !this.#mcpServiceNames.has(id)) this.#mcpServiceNames.set(id, svcName)
     }
     return { ...body, data: { services: deduped } }
   }

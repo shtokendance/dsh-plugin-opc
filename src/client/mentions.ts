@@ -44,6 +44,16 @@ export function registerMentions(ctx: Context, api: OpcApi) {
   }
   const triggers = ctx.get('inputTriggers') as InputTriggerServiceContract
   ctx.effect(() => triggers.registerSource(source))
+  type McpService = { service_id: string; tenant_id: string; tenant_name?: string; name?: string; description?: string }
+  let mcpCache: { contextId: string; expiresAt: number; services: McpService[] } | undefined
+  const loadMcpServices = async (ctxId: string): Promise<McpService[]> => {
+    const now = Date.now()
+    if (mcpCache && mcpCache.contextId === ctxId && now < mcpCache.expiresAt) return mcpCache.services
+    const payload = JSON.parse(await api.listMcpServices()) as { data?: { services?: McpService[] }; services?: McpService[] }
+    const services = payload.data?.services ?? payload.services ?? []
+    mcpCache = { contextId: ctxId, expiresAt: now + 30_000, services }
+    return services
+  }
   const mcpSource: InputTriggerSource = {
     name: 'OPC MCP', trigger: '@',
     async candidates(_session, { query, signal, quoted }) {
@@ -51,13 +61,11 @@ export function registerMentions(ctx: Context, api: OpcApi) {
       const before: AuthState = JSON.parse(await api.state())
       const context = before.context
       if (signal.aborted || !before.signedIn || !context) return []
-      type Service = { service_id: string; tenant_id: string; tenant_name?: string; name?: string; description?: string }
-      const payload = JSON.parse(await api.listMcpServices()) as { data?: { services?: Service[] }; services?: Service[] }
+      const services = await loadMcpServices(context.contextId)
       if (signal.aborted) return []
       const after: AuthState = JSON.parse(await api.state())
       if (signal.aborted || !after.signedIn || after.context?.contextId !== context.contextId) return []
       const term = query.trim().replace(/^(?:opc(?:\s+mcp)?|mcp)(?=\s|$)\s*/iu, '').toLowerCase()
-      const services = payload.data?.services ?? payload.services ?? []
       const spaceNames = new Map(context.spacesDetail?.map(space => [space.id, space.name]))
       return services.flatMap(service => {
         if (!service.service_id || !context.spaces.includes(service.tenant_id)) return []

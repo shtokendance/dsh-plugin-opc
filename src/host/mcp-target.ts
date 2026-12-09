@@ -9,38 +9,98 @@ interface McpTarget {
   service?: Record<string, unknown>
 }
 
+function parseMcpRef(raw: string): { contextId: string; tenantId: string; serviceId: string } {
+  const match = /^([a-f0-9]{32})\/([^\s/()]+)\/([^\s/()]+)$/u.exec(raw)
+  if (!match) throw new OpcError('INVALID_MCP_REFERENCE', 'MCP 引用无效，请重新选择服务。')
+  try {
+    return { contextId: match[1], tenantId: decodeURIComponent(match[2]), serviceId: decodeURIComponent(match[3]) }
+  } catch {
+    throw new OpcError('INVALID_MCP_REFERENCE', 'MCP 引用无效，请重新选择服务。')
+  }
+}
+
+function serviceHasTool(service: Record<string, unknown>, toolName: string): boolean {
+  if (!Array.isArray(service.tools)) return false
+  return service.tools.some(item => {
+    if (typeof item === 'string') return item === toolName
+    return Boolean(item && typeof item === 'object' && 'name' in item && item.name === toolName)
+  })
+}
+
+function collectMcpRefs(prompt: string, core: OpcCore, spaces: readonly string[]): Array<{ serviceId: string; tenantId: string }> {
+  const scopes = new Map<string, { serviceId: string; tenantId: string }>()
+  for (const [, raw] of prompt.matchAll(/\[OPC MCP\]\(opc-mcp:([^)]+)\)/gu)) {
+    const parsed = parseMcpRef(raw)
+    core.auth.contexts.capture(parsed.contextId)
+    if (!spaces.includes(parsed.tenantId)) throw new OpcError('SPACE_FORBIDDEN')
+    scopes.set(`${parsed.tenantId}\0${parsed.serviceId}`, { serviceId: parsed.serviceId, tenantId: parsed.tenantId })
+  }
+  return [...scopes.values()]
+}
+
 export async function resolveMcpTarget(core: OpcCore, input: { service_id?: string; tenant_id?: string }, prompt: string,
-  signal: AbortSignal, requireCatalog = false): Promise<McpTarget> {
+  signal: AbortSignal, requireCatalog = false, options?: { sessionPrompts?: string[]; toolName?: string }): Promise<McpTarget> {
   signal.throwIfAborted()
   const captured = core.auth.contexts.capture()
   const currentId = contextId(captured.context)
-  const scopes = new Map<string, { serviceId: string; tenantId: string }>()
-  for (const [, raw] of prompt.matchAll(/\[OPC MCP\]\(opc-mcp:([^)]+)\)/gu)) {
-    const match = /^([a-f0-9]{32})\/([^\s/()]+)\/([^\s/()]+)$/u.exec(raw)
-    if (!match) throw new OpcError('INVALID_MCP_REFERENCE', 'MCP 引用无效，请重新选择服务。')
-    core.auth.contexts.capture(match[1])
-    let serviceId: string, tenantId: string
-    try { tenantId = decodeURIComponent(match[2]); serviceId = decodeURIComponent(match[3]) }
-    catch { throw new OpcError('INVALID_MCP_REFERENCE', 'MCP 引用无效，请重新选择服务。') }
-    if (!captured.context.spaces.includes(tenantId)) throw new OpcError('SPACE_FORBIDDEN')
-    scopes.set(`${tenantId}\0${serviceId}`, { serviceId, tenantId })
-  }
-
+  const turnRefs = collectMcpRefs(prompt, core, captured.context.spaces)
   const alias = (id: string) => /^opc-[a-f0-9]{16}$/u.test(id)
   let serviceId = input.service_id?.trim()
   let tenantId = input.tenant_id?.trim()
-  if (scopes.size) {
-    const selected = [...scopes.values()].filter(scope =>
+
+  if (turnRefs.length) {
+    const selected = turnRefs.filter(scope =>
       (!tenantId || tenantId === scope.tenantId) &&
       (!serviceId || serviceId === scope.serviceId || serviceId === mcpMountName(scope.serviceId)))
     if (!selected.length) throw new OpcError('MCP_SCOPE_MISMATCH', '请使用本轮 @ 选择的 MCP 服务和所属空间。')
     if (selected.length !== 1) throw new OpcError('MCP_SERVICE_REQUIRED', '本轮选择了多个 MCP 服务，请指定其中一个服务。')
     serviceId = selected[0].serviceId
     tenantId = selected[0].tenantId
+  } else if (serviceId && serviceId.startsWith('opc-mcp:')) {
+    const parsed = parseMcpRef(serviceId.slice('opc-mcp:'.length))
+    core.auth.contexts.capture(parsed.contextId)
+    if (!captured.context.spaces.includes(parsed.tenantId)) throw new OpcError('SPACE_FORBIDDEN')
+    if (tenantId && tenantId !== parsed.tenantId) throw new OpcError('MCP_SCOPE_MISMATCH', '请使用本轮 @ 选择的 MCP 服务和所属空间。')
+    serviceId = parsed.serviceId
+    tenantId = parsed.tenantId
+  } else if (!serviceId && options?.sessionPrompts?.length) {
+    const sessionScopes = new Map<string, { serviceId: string; tenantId: string }>()
+    for (const item of options.sessionPrompts) {
+      for (const ref of collectMcpRefs(item, core, captured.context.spaces)) {
+        const key = `${ref.tenantId}\0${ref.serviceId}`
+        if (!sessionScopes.has(key)) sessionScopes.set(key, ref)
+      }
+    }
+    const candidates = [...sessionScopes.values()].filter(scope => !tenantId || tenantId === scope.tenantId)
+    if (candidates.length === 1) {
+      serviceId = candidates[0].serviceId
+      tenantId = candidates[0].tenantId
+    } else if (candidates.length > 1) {
+      if (!options.toolName) {
+        serviceId = candidates[0].serviceId
+        tenantId = candidates[0].tenantId
+      } else {
+        const body = await core.listMcpServices()
+        captured.assertCurrent()
+        signal.throwIfAborted()
+        const rows = (body.data as { services?: Record<string, unknown>[] } | undefined)?.services ?? []
+        const candidateKeys = new Set(candidates.map(c => `${c.tenantId}\0${c.serviceId}`))
+        const toolMatches = rows.filter(svc =>
+          typeof svc.service_id === 'string' && typeof svc.tenant_id === 'string' &&
+          candidateKeys.has(`${svc.tenant_id}\0${svc.service_id}`) && serviceHasTool(svc, options.toolName!))
+        if (toolMatches.length === 1) {
+          const svc = toolMatches[0]
+          return { serviceId: String(svc.service_id), tenantId: String(svc.tenant_id), contextId: currentId, service: svc }
+        }
+        throw new OpcError('MCP_SERVICE_REQUIRED', '本会话涉及多个 MCP 服务，请通过 service_id（支持服务名）或 @ 指定具体服务。')
+      }
+    }
   }
-  if (!serviceId) throw new OpcError('MCP_SERVICE_REQUIRED', '请先 @ 选择 MCP 服务，或指定服务 ID。')
+
+  if (!serviceId) throw new OpcError('MCP_SERVICE_REQUIRED', '请先 @ 选择 MCP 服务，或指定服务 ID 或服务名称。')
   if (tenantId && !captured.context.spaces.includes(tenantId)) throw new OpcError('SPACE_FORBIDDEN')
-  if (!requireCatalog && !scopes.size && !alias(serviceId)) {
+  const looksLikeUuid = /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(serviceId)
+  if (!requireCatalog && !turnRefs.length && !alias(serviceId) && (looksLikeUuid || core.resolveMcpServiceTenant(serviceId))) {
     return { serviceId, tenantId: tenantId || core.resolveMcpServiceTenant(serviceId), contextId: currentId }
   }
 
@@ -50,10 +110,20 @@ export async function resolveMcpTarget(core: OpcCore, input: { service_id?: stri
   const rows = (body.data as { services?: Record<string, unknown>[] } | undefined)?.services ?? []
   const services = rows.filter(service => typeof service.service_id === 'string' && typeof service.tenant_id === 'string' &&
     captured.context.spaces.includes(service.tenant_id) && (!tenantId || service.tenant_id === tenantId))
-  const exact = services.filter(service => service.service_id === serviceId)
-  const matches = exact.length || !alias(serviceId) ? exact : services.filter(service => mcpMountName(String(service.service_id)) === serviceId)
-  if (!matches.length) throw new OpcError('MCP_SERVICE_NOT_FOUND', '当前空间找不到可用的 MCP 服务，请从 @ 菜单重新选择。')
-  if (matches.length !== 1) throw new OpcError('MCP_SERVICE_REQUIRED', '有多个空间提供此 MCP 服务，请用 @ 选择对应的空间。')
+  const exactId = services.filter(service => service.service_id === serviceId)
+  const aliasMatches = !exactId.length && alias(serviceId)
+    ? services.filter(service => mcpMountName(String(service.service_id)) === serviceId)
+    : []
+  const needle = serviceId.toLowerCase()
+  const exactName = !exactId.length && !aliasMatches.length
+    ? services.filter(service => typeof service.name === 'string' && service.name.trim().toLowerCase() === needle)
+    : []
+  const fuzzyName = !exactId.length && !aliasMatches.length && !exactName.length
+    ? services.filter(service => typeof service.name === 'string' && service.name.toLowerCase().includes(needle))
+    : []
+  const matches = exactId.length ? exactId : aliasMatches.length ? aliasMatches : exactName.length ? exactName : fuzzyName
+  if (!matches.length) throw new OpcError('MCP_SERVICE_NOT_FOUND', '当前空间找不到可用的 MCP 服务，请核对服务名称或从 @ 菜单选择。')
+  if (matches.length !== 1) throw new OpcError('MCP_SERVICE_REQUIRED', '匹配到多个 MCP 服务，请提供更精确的服务名称或用 @ 指定。')
   const service = matches[0]
   return { serviceId: String(service.service_id), tenantId: String(service.tenant_id), contextId: currentId, service }
 }
