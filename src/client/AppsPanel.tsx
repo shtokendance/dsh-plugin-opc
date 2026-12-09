@@ -688,6 +688,7 @@ export function AppsPanel({
   const [runtimeSubmitting, setRuntimeSubmitting] = useState(false)
   const [runtimeRefresh, setRuntimeRefresh] = useState(0)
   const [runtimeDraft, setRuntimeDraft] = useState<Record<string, string>>({})
+  const [runtimeAdded, setRuntimeAdded] = useState<AppConfigItem[]>([])
   const [showRuntimeHistory, setShowRuntimeHistory] = useState(false)
   const refreshedRuntimeOperation = useRef<string | null>(null)
   const runtimeContext = useRef(contextId)
@@ -1013,6 +1014,7 @@ export function AppsPanel({
         const logParsed = parseDetailLogs(logRaw?.status === 'fulfilled' ? logRaw.value : null, detail)
         setDetailApp(detail)
         setRuntimeDraft({})
+        setRuntimeAdded([])
         setEditPort(String(detail.container_port ?? opcConfig.defaultPort))
         setEditConfigs(Array.isArray(detail.app_config) ? detail.app_config.map(c => ({ ...c })) : [])
         setVersions(Array.isArray(verParsed.versions) ? verParsed.versions : [])
@@ -1109,6 +1111,10 @@ export function AppsPanel({
     try {
       const operation = JSON.parse(await api.appRuntimeChange(app.slug, JSON.stringify(command), contextId)) as RuntimeOperation
       if (runtimeContext.current !== contextId) return
+      if (command.kind === 'config' || command.kind === 'restore') {
+        setRuntimeDraft({})
+        setRuntimeAdded([])
+      }
       setRuntimeData(previous => ({
         slug: app.slug,
         status: {
@@ -3242,11 +3248,29 @@ export function AppsPanel({
       activeVersion && activeVersion.version === detailApp.current_version && (activeVersion.config_revision ?? '') === onlineRuntime.config_revision
     const runtimeOriginals = detailApp.app_config ?? []
     const editableRuntimeKeys = new Set(runtimeEditable && !runtimeSubmitting ? onlineRuntime.editable_keys : [])
-    const runtimeChanges = Object.fromEntries(runtimeOriginals
-      .filter(item => onlineRuntime?.editable_keys.includes(item.key) && Object.hasOwn(runtimeDraft, item.key) && (item.effective_value ?? item.value) !== runtimeDraft[item.key])
-      .map(item => [item.key, runtimeDraft[item.key]]))
-    const runtimeConfigs = runtimeOriginals.map(item =>
-      Object.hasOwn(runtimeChanges, item.key) ? { ...item, value: runtimeChanges[item.key], effective_value: undefined, resource_id: undefined, resource_key: undefined, value_source: 'manual' } : item)
+    const existingRuntimeKeys = new Set(runtimeOriginals.map(item => item.key))
+    const addedKeyCounts = new Map<string, number>()
+    for (const item of runtimeAdded) {
+      const k = item.key.trim()
+      if (k) addedKeyCounts.set(k, (addedKeyCounts.get(k) ?? 0) + 1)
+    }
+    const runtimeAddedValid = runtimeAdded.every(item => {
+      const k = item.key.trim()
+      return isValidEnvKey(k) && !existingRuntimeKeys.has(k) && (addedKeyCounts.get(k) ?? 0) === 1
+    })
+    const runtimeChanges = {
+      ...Object.fromEntries(runtimeOriginals
+        .filter(item => onlineRuntime?.editable_keys.includes(item.key) && Object.hasOwn(runtimeDraft, item.key) && (item.effective_value ?? item.value) !== runtimeDraft[item.key])
+        .map(item => [item.key, runtimeDraft[item.key]])),
+      ...Object.fromEntries(runtimeAdded
+        .filter(item => isValidEnvKey(item.key.trim()) && !existingRuntimeKeys.has(item.key.trim()) && (addedKeyCounts.get(item.key.trim()) ?? 0) === 1)
+        .map(item => [item.key.trim(), item.value])),
+    }
+    const runtimeConfigs = [
+      ...runtimeOriginals.map(item =>
+        Object.hasOwn(runtimeChanges, item.key) ? { ...item, value: runtimeChanges[item.key], effective_value: undefined, resource_id: undefined, resource_key: undefined, value_source: 'manual' } : item),
+      ...runtimeAdded,
+    ]
     const runtimeBaseline = { base_version: detailApp.current_version, base_config_revision: onlineRuntime?.config_revision }
     const runtimePort = Number(editPort)
     const runtimePortValid = Number.isInteger(runtimePort) && runtimePort >= 1 && runtimePort <= 65535
@@ -3477,7 +3501,7 @@ export function AppsPanel({
                   <div className="oa-runtime-actions">
                     <button type="button" className="oa-btn oa-btn-xs" onClick={() => setShowRuntimeHistory(value => !value)} aria-expanded={showRuntimeHistory}>{t("apps.configHistory")}</button>
                     <button type="button" className="oa-btn oa-btn-xs" disabled={runtimeBlocked} onClick={() => startWizardNew(detailApp, activeLocalJob, true)}>{t("apps.aiAnalyzeConfigUpdate")}</button>
-                    <button type="button" className="oa-btn oa-btn-primary" disabled={!runtimeEditable || runtimeSubmitting || !runtimePortValid || (!runtimePortChanged && !Object.keys(runtimeChanges).length)}
+                    <button type="button" className="oa-btn oa-btn-primary" disabled={!runtimeEditable || runtimeSubmitting || !runtimePortValid || !runtimeAddedValid || (!runtimePortChanged && !Object.keys(runtimeChanges).length)}
                       onClick={() => void submitRuntimeChange(detailApp, { kind: 'config', ...runtimeBaseline, changes: runtimeChanges,
                         container_port: runtimePortChanged ? runtimePort : undefined })}>{t("apps.saveAndRestart")}</button>
                   </div>
@@ -3492,8 +3516,11 @@ export function AppsPanel({
                   </button>
                 ))}
               </div>
-              {!readOnly && onlineRuntime && runtimeOperation && <button type="button" className="oa-btn oa-btn-link" onClick={() => openRuntimePanel(detailApp, false)}>{t("apps.viewRecentOperationStatus")}</button>}
-              {onlineRuntime && showRuntimeHistory && <div className="oa-runtime-history">
+              {onlineRuntime && showRuntimeHistory && <div className="oa-subcard oa-runtime-history">
+                <div className="oa-runtime-toolbar">
+                  <strong style={{ fontSize: 12.5 }}>{t("apps.configHistory")}</strong>
+                  <button type="button" className="oa-btn oa-btn-xs" onClick={() => setShowRuntimeHistory(false)}>{t("common.close")}</button>
+                </div>
                 {onlineRuntime.revisions.length === 0 && <div className="oa-hint">{t("apps.currentConfigIsTheInitialConfig")}</div>}
                 {onlineRuntime.revisions.map(revision => {
                   const active = revision.state === 'succeeded' && revision.config_revision === onlineRuntime.config_revision
@@ -3529,11 +3556,14 @@ export function AppsPanel({
                 resources={resources}
                 lockedPort={onlineRuntime ? runtimePortValid ? runtimePort : detailApp.container_port : undefined}
                 runtimeEditableKeys={onlineRuntime ? editableRuntimeKeys : undefined}
+                hidePortConfig
+                allowRuntimeAdd={Boolean(runtimeEditable && !runtimeSubmitting)}
                 onChange={next => {
                   if (onlineRuntime) {
                     setRuntimeDraft(Object.fromEntries(next
-                      .filter(item => editableRuntimeKeys.has(item.key))
+                      .filter(item => !item.is_custom && editableRuntimeKeys.has(item.key))
                       .map(item => [item.key, item.effective_value ?? item.value])))
+                    setRuntimeAdded(next.filter(item => item.is_custom))
                   } else if (!readOnly && !requiresAIUpdate) setEditConfigs(next)
                 }}
                 readOnly={Boolean(onlineRuntime) || readOnly || requiresAIUpdate}
