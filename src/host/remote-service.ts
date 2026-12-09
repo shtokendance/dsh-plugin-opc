@@ -160,7 +160,7 @@ export class OpcRemoteService extends TypertRemoteService {
     })
     ctx.inject(['mcpManager'], child => {
       const manager = child.mcpManager
-      const mounts = new ManagedMcpMounts(core, (name, entry) => manager.register(name, entry), this.requestApproval, { autoMount: true })
+      const mounts = new ManagedMcpMounts(core, (name, entry) => manager.register(name, entry), this.requestApproval, { autoMount: false })
       this.manager = manager
       this.mounts = mounts
       core.emit('change')

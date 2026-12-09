@@ -2,6 +2,7 @@ import { OpcIcon } from './branding.tsx'
 import { getActiveClientLocale, translate } from './i18n.tsx'
 import { knowledgeDraftReference, knowledgeReferenceTarget, serializeKnowledgeReference } from './knowledge-reference.ts'
 import { mcpReferenceTarget, serializeMcpReference } from './mcp-reference.ts'
+import { matchesMentionQuery } from './mention-search.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { InputTriggerServiceContract, InputTriggerSource } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import type { AuthState, OpcApi, Resource } from './api.ts'
@@ -35,7 +36,7 @@ export function registerMentions(ctx: Context, api: OpcApi) {
         const ownerSpace = ownerName && ownerName !== ownerId ? ownerName : spaceNames.get(ownerId)
         const displayLabel = ownerSpace && ownerSpace !== ownerId && (multiSpace || isShared) ? `${row.name}（${ownerSpace}）` : row.name
         const searchName = ['opc', row.name, ownerSpace].filter(Boolean).join(' ')
-        if (term && !searchName.toLowerCase().includes(term)) return []
+        if (term && !matchesMentionQuery(searchName, term)) return []
         return [{
           name: searchName,
           label: displayLabel,
@@ -82,7 +83,7 @@ export function registerMentions(ctx: Context, api: OpcApi) {
         const name = service.name || service.service_id
         const space = service.tenant_name || spaceNames.get(service.tenant_id) || service.tenant_id
         const search = [name, space, service.description].filter(Boolean).join(' ')
-        if (!search.toLowerCase().includes(term)) return []
+        if (term && !matchesMentionQuery(search, term)) return []
         return [{ name: search, label: `${name}（${space}）`, description: service.description,
           section: translate(getActiveClientLocale(), 'common.module.mcp'), icon: OpcIcon,
           value: `opc-mcp:${context.contextId}/${encodeURIComponent(service.tenant_id)}/${encodeURIComponent(service.service_id)}` }]

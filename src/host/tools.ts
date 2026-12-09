@@ -7,8 +7,19 @@ import { contextId, OpcError } from './context.ts'
 import { KnowledgeToolFailures } from './knowledge-tool-failures.ts'
 import { resolveMcpTarget } from './mcp-target.ts'
 
+export function formatMcpInvokeOutput(result: unknown, maxChars = 24_000): string {
+  const serialized = JSON.stringify(result) ?? 'null'
+  if (serialized.length <= maxChars) return serialized
+  return JSON.stringify({
+    truncated: true,
+    original_length: serialized.length,
+    preview: serialized.slice(0, maxChars),
+    hint: `返回内容过长（${serialized.length} 字符，已截取前 ${maxChars} 字符），请使用更精确的筛选条件或分页参数重试。`,
+  })
+}
+
 export function registerTools(ctx: Context, core: OpcCore): void {
-  const turns = new Map<string, { turn: string; epoch: number }>()
+  const turns = new Map<string, { turn: string; epoch: number; implicitCarryover?: boolean }>()
   const failures = new KnowledgeToolFailures()
   type ToolAgent = NonNullable<ToolRunContext['agent']>
   const turnPrompt = (agent: ToolAgent, turnStart: number) => agent.session.snapshotEvents().slice(turnStart)
@@ -25,33 +36,37 @@ export function registerTools(ctx: Context, core: OpcCore): void {
     }
     return ''
   }
-  const scope = (agent: ToolAgent, turn: string, turnStart: number, explicitKnowledgeBaseId?: string) => {
+  const scope = (agent: ToolAgent, turn: string, turnStart: number, explicitKnowledgeBaseId?: string, explicitSpace?: string) => {
     const session = String(agent.session.id)
     const old = turns.get(session)
     if (old?.turn !== turn || old.epoch !== core.auth.contexts.epoch) {
       if (old) core.scopes.end(session, old.turn)
       let prompt = turnPrompt(agent, turnStart)
-      if (!prompt.includes('[OPC 知识库](opc-kb:') && !explicitKnowledgeBaseId) {
+      let implicitCarryover = false
+      if (!prompt.includes('[OPC 知识库](opc-kb:') && !explicitKnowledgeBaseId && !explicitSpace) {
         const pinned = core.scopes.pins?.()?.[session]
         if (!pinned) {
           const activeContextId = core.auth.contexts.current ? contextId(core.auth.contexts.current) : ''
-          if (activeContextId) prompt = latestSessionKnowledgePrompt(agent, turnStart, activeContextId)
+          if (activeContextId) {
+            prompt = latestSessionKnowledgePrompt(agent, turnStart, activeContextId)
+            implicitCarryover = Boolean(prompt)
+          }
         }
       }
       core.scopes.begin(session, turn, prompt)
-      turns.set(session, { turn, epoch: core.auth.contexts.epoch })
+      turns.set(session, { turn, epoch: core.auth.contexts.epoch, implicitCarryover })
     }
-    return { session, turn }
+    return { session, turn, implicitCarryover: Boolean(turns.get(session)?.implicitCarryover) }
   }
-  const knowledge = async <T>(exec: ToolRunContext, action: string, execute: (session: string, turn: string) => Promise<T>, explicitKnowledgeBaseId?: string) => {
+  const knowledge = async <T>(exec: ToolRunContext, action: string, execute: (session: string, turn: string, implicitCarryover: boolean) => Promise<T>, explicitKnowledgeBaseId?: string, explicitSpace?: string) => {
     const agent = exec.agent
     if (!agent) throw new OpcError('AGENT_REQUIRED')
     const { openTurnStartSeq } = ctx.agents.turnBoundaryOf(agent.session)
     if (openTurnStartSeq === null) throw new OpcError('TURN_REQUIRED')
     const turn = String(openTurnStartSeq)
     return failures.run(agent, turn, action, exec.signal, async () => {
-      const current = scope(agent, turn, openTurnStartSeq, explicitKnowledgeBaseId)
-      return execute(current.session, current.turn)
+      const current = scope(agent, turn, openTurnStartSeq, explicitKnowledgeBaseId, explicitSpace)
+      return execute(current.session, current.turn, current.implicitCarryover)
     })
   }
   ctx.on('agent/pre-step', async ({ agent }, next) => {
@@ -127,7 +142,7 @@ export function registerTools(ctx: Context, core: OpcCore): void {
     parameters: { query: { type: 'string', required: true }, space: { type: 'string' }, knowledge_base_id: { type: 'string' } },
     output,
     async execute(args, exec) {
-      return JSON.stringify(await knowledge(exec, '知识库搜索', (session, turn) => core.search(session, turn, args.query, args.space, args.knowledge_base_id), args.knowledge_base_id))
+      return JSON.stringify(await knowledge(exec, '知识库搜索', (session, turn, implicitCarryover) => core.search(session, turn, args.query, args.space, args.knowledge_base_id, implicitCarryover ? { allowFallbackAllSpaces: true } : undefined), args.knowledge_base_id, args.space))
     },
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
@@ -198,7 +213,7 @@ export function registerTools(ctx: Context, core: OpcCore): void {
       const reason = argSummary
         ? `企业 MCP 服务 ${serviceLabel} 的工具 ${args.tool_name} 需要审批（参数：${argSummary}）`
         : `企业 MCP 服务 ${serviceLabel} 的工具 ${args.tool_name} 需要审批`
-      return JSON.stringify(await core.mcp.invoke({ serviceId, toolName: args.tool_name, tenantId, contextId: currentContextId, arguments: args.arguments },
+      return formatMcpInvokeOutput(await core.mcp.invoke({ serviceId, toolName: args.tool_name, tenantId, contextId: currentContextId, arguments: args.arguments },
         prompt => isAutoApproveSession(agent.session)
           ? Promise.resolve('allowed-once')
           : ctx.approval.request({ agent, callId: exec.callId, toolName: 'opc_mcp_invoke', reason, signal: prompt.signal }), exec.signal))
