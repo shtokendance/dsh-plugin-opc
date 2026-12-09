@@ -3535,19 +3535,58 @@ export function AppsPanel({
                 })}
               </div>}
 
-              <div className="oa-field" style={{ maxWidth: 260 }}>
-                <label className="oa-label" htmlFor={`${formId}-edit-port`}>{t("apps.containerListenPort")}</label>
-                <input id={`${formId}-edit-port`}
-                  className={`oa-input oa-mono${onlineRuntime && !runtimeEditable ? ' oa-cfg-readonly' : ''}`}
-                  type="number"
-                  min={1}
-                  max={65535}
-                  readOnly={Boolean(onlineRuntime && (!runtimeEditable || runtimeSubmitting))}
-                  disabled={!onlineRuntime && (readOnly || requiresAIUpdate)}
-                  value={editPort}
-                  onChange={e => setEditPort(e.target.value)}
-                />
-              </div>
+              <article className="oa-cfg-card" aria-label={t("apps.containerListenPort")}>
+                <header className="oa-cfg-head">
+                  <div className="oa-cfg-title-group">
+                    <code className="oa-code">PORT</code>
+                    <span className="oa-cfg-friendly">{t("apps.containerListenPort")}</span>
+                    <span className="oa-pill oa-pill-accent">{t("apps.config.syncedWithContainerPort")}</span>
+                  </div>
+                  <div className="oa-cfg-actions">
+                    <span className={`oa-pill ${runtimePortChanged ? 'oa-pill-accent' : 'oa-pill-ok'}`}>
+                      {runtimePortChanged ? t("apps.config.modified") : t("apps.config.aligned")}
+                    </span>
+                    {runtimePortChanged && (onlineRuntime ? runtimeEditable && !runtimeSubmitting : !readOnly && !requiresAIUpdate) && (
+                      <button
+                        type="button"
+                        className="oa-btn-link"
+                        onClick={() => setEditPort(String(detailApp.container_port ?? opcConfig.defaultPort))}
+                      >
+                        {t("apps.config.reset")}
+                      </button>
+                    )}
+                  </div>
+                </header>
+                <div className="oa-grid-2 oa-cfg-values">
+                  <div className="oa-field">
+                    <div className="oa-cfg-col-label">
+                      <span>{t("apps.config.appDefault")}</span>
+                    </div>
+                    <input
+                      aria-label={t("apps.containerListenPort")}
+                      readOnly
+                      value={String(detailApp.container_port ?? opcConfig.defaultPort)}
+                      className="oa-input oa-mono oa-cfg-value-input"
+                    />
+                  </div>
+                  <div className="oa-field">
+                    <div className="oa-cfg-col-label">
+                      <label htmlFor={`${formId}-edit-port`} className="oa-cfg-effective-label">{t("apps.config.effectiveValue")}</label>
+                    </div>
+                    <input
+                      id={`${formId}-edit-port`}
+                      className="oa-input oa-mono oa-cfg-value-input"
+                      type="number"
+                      min={1}
+                      max={65535}
+                      readOnly={Boolean(onlineRuntime && (!runtimeEditable || runtimeSubmitting))}
+                      disabled={!onlineRuntime && (readOnly || requiresAIUpdate)}
+                      value={editPort}
+                      onChange={e => setEditPort(e.target.value)}
+                    />
+                  </div>
+                </div>
+              </article>
 
               <AppDeliveryConfig
                 configs={onlineRuntime ? runtimeConfigs : editConfigs}
