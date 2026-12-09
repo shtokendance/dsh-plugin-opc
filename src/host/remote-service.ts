@@ -322,6 +322,10 @@ export class OpcRemoteService extends TypertRemoteService {
     return JSON.stringify(await this.delivery.saveDownload(slug, JSON.parse(selectionJson), expectedContextId))
   }
   @Remote
+  async appClearLocalCache(): Promise<string> {
+    return JSON.stringify(await this.delivery.clearLocalCache())
+  }
+  @Remote
   async appRecheck(slug: string, expectedContextId: string): Promise<string> { return JSON.stringify(await this.delivery.recheck(slug, expectedContextId)) }
   @Remote
   async appRuntimeStatus(slug: string, expectedContextId: string): Promise<string> {

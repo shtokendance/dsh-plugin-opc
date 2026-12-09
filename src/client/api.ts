@@ -370,6 +370,7 @@ export interface OpcApi {
   appDeploymentLogs?(id: string, context: string): Promise<string>
   appDownload?(slug: string, selection: string, context: string): Promise<string>
   appSaveDownload(slug: string, selection: string, context: string): Promise<string>
+  appClearLocalCache?(): Promise<string>
   appStorage?(slug: string, context: string): Promise<string>
   appMetrics?(slug: string, context: string): Promise<string>
   appRecheck?(slug: string, context: string): Promise<string>

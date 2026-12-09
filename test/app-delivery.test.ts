@@ -2747,3 +2747,42 @@ test('structured delivery rejects blocking Step 2 on missing credentials while a
     await rm(home, { recursive: true, force: true })
   }
 })
+
+test('clearLocalCache removes finished and superseded local delivery caches while keeping active drafts', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'opc-clear-cache-'))
+  try {
+    const contexts = new ContextStore()
+    contexts.replace({ issuer: 'https://example.test', subject: 'alice', tenant: 'one', spaces: ['one'], generation: 1 })
+    const expected = contexts.applicationContextId!
+    const core = Object.assign(new EventEmitter(), { auth: { contexts } }) as unknown as OpcCore
+    const delivery = new AppDelivery(core, home, { read: async () => ({}), write: async () => {} })
+    const dir = join(home, 'opc', 'apps', identityHash(contexts.captureApplication(expected).context))
+    const publishedId = '11111111-1111-4111-8111-111111111111'
+    const draftId = '22222222-2222-4222-8222-222222222222'
+    const failedId = '33333333-3333-4333-8333-333333333333'
+    await mkdir(join(dir, publishedId, 'rev1', 'bundle'), { recursive: true })
+    await writeFile(join(dir, publishedId, 'job.json'), JSON.stringify({
+      id: publishedId, name: '已上线应用', slug: 'live-app', url: 'http://live-app.apps.opc.test',
+      session: 's1', status: 'verified', published: true, events: [],
+    }))
+    await writeFile(join(dir, publishedId, 'rev1', 'bundle', 'app.tar'), Buffer.alloc(4096, 1))
+    await mkdir(join(dir, draftId), { recursive: true })
+    await writeFile(join(dir, draftId, 'job.json'), JSON.stringify({
+      id: draftId, name: '进行中草稿', slug: 'draft-app', url: 'http://draft-app.apps.opc.test',
+      session: 's2', status: 'review', events: [],
+    }))
+    await mkdir(join(dir, failedId), { recursive: true })
+    await writeFile(join(dir, failedId, 'job.json'), JSON.stringify({
+      id: failedId, name: '失败任务', slug: 'failed-app', url: 'http://failed-app.apps.opc.test',
+      session: 's3', status: 'failed', events: [],
+    }))
+    const result = await delivery.clearLocalCache()
+    assert.equal(result.removed_jobs, 2)
+    assert.ok(result.freed_bytes >= 4096)
+    assert.equal(await stat(join(dir, publishedId)).then(() => true, () => false), false)
+    assert.equal(await stat(join(dir, failedId)).then(() => true, () => false), false)
+    assert.equal(await stat(join(dir, draftId)).then(() => true, () => false), true)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
