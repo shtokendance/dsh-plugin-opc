@@ -47,6 +47,11 @@ export function isNewerSemver(latest: string, current: string): boolean {
   return next.pre > curr.pre
 }
 
+function isStableSemver(raw: string): boolean {
+  const cleaned = raw.trim().replace(/^v/i, '').split('+', 1)[0]
+  return /^\d+\.\d+\.\d+$/.test(cleaned)
+}
+
 export async function checkNpmPackageUpdate(
   currentVersion: string,
   fetchFn: typeof fetch = fetch,
@@ -65,7 +70,7 @@ export async function checkNpmPackageUpdate(
   )
   let latestVersion = ''
   for (const item of results) {
-    if (item.status !== 'fulfilled' || !item.value) continue
+    if (item.status !== 'fulfilled' || !item.value || !isStableSemver(item.value)) continue
     if (!latestVersion || isNewerSemver(item.value, latestVersion)) {
       latestVersion = item.value
     }
