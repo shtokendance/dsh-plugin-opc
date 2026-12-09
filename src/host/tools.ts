@@ -3,7 +3,7 @@ import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import { OpcCore } from './core.ts'
-import { OpcError } from './context.ts'
+import { contextId, OpcError } from './context.ts'
 import { KnowledgeToolFailures } from './knowledge-tool-failures.ts'
 import { resolveMcpTarget } from './mcp-target.ts'
 
@@ -41,11 +41,46 @@ export function registerTools(ctx: Context, core: OpcCore): void {
     return next()
   })
   const output = { schema: { type: 'string' as const }, render: (_args: unknown, value: string) => [{ type: 'text' as const, text: value }] }
-  const mcpTarget = (args: { service_id?: string; tenant_id?: string }, exec: ToolRunContext, requireCatalog = false) => {
+  const sessionMcpPrompts = (agent: ToolAgent, beforeSeq: number, activeContextId: string): string[] => {
+    const history = agent.session.snapshotEvents().slice(0, beforeSeq)
+    const matched: string[] = []
+    for (let i = history.length - 1; i >= 0; i--) {
+      const event = history[i]
+      if (!event || event.type !== 'user/message' || event.data?.source?.kind !== 'user') continue
+      const text = event.data.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
+      const refs = [...text.matchAll(/\[OPC MCP\]\(opc-mcp:([a-f0-9]{32})\/[^)]+\)/gu)]
+      if (refs.some(match => match[1] === activeContextId)) matched.push(text)
+    }
+    return matched
+  }
+  const summarizeArgs = (rawArgs: Record<string, unknown> | undefined): string => {
+    if (!rawArgs || Object.keys(rawArgs).length === 0) return ''
+    try {
+      const text = JSON.stringify(rawArgs)
+      if (!text || text === '{}') return ''
+      return text.length > 120 ? `${text.slice(0, 117)}...` : text
+    } catch {
+      return ''
+    }
+  }
+  const mcpTarget = (args: { service_id?: string; tenant_id?: string }, exec: ToolRunContext, requireCatalog = false, toolName?: string) => {
     if (!exec.agent) throw new OpcError('AGENT_REQUIRED')
     const { openTurnStartSeq } = ctx.agents.turnBoundaryOf(exec.agent.session)
     const prompt = openTurnStartSeq === null ? '' : turnPrompt(exec.agent, openTurnStartSeq)
-    return resolveMcpTarget(core, args, prompt, exec.signal, requireCatalog)
+    let sessionPrompts: string[] | undefined
+    if (!prompt.includes('[OPC MCP](opc-mcp:') && !args.service_id?.trim() && openTurnStartSeq !== null) {
+      const activeContextId = core.auth.contexts.current ? contextId(core.auth.contexts.current) : ''
+      if (activeContextId) sessionPrompts = sessionMcpPrompts(exec.agent, openTurnStartSeq, activeContextId)
+    }
+    return resolveMcpTarget(core, args, prompt, exec.signal, requireCatalog, { sessionPrompts, toolName })
+  }
+  const isAutoApproveSession = (session: ToolAgent['session']): boolean => {
+    const approval = ctx.approval as unknown as {
+      overrideOf?: (target: ToolAgent['session']) => 'ask' | 'never' | undefined
+      config?: { policy?: 'ask' | 'never' }
+    }
+    const policy = approval.overrideOf?.(session) ?? approval.config?.policy ?? 'ask'
+    return policy === 'never'
   }
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'opc_knowledge_search', description: '检索企业知识库；遇到 OPC 知识库引用时只传 query，宿主从本轮引用确定空间和知识库；再用 opc_knowledge_read 读取命中正文并注明文档名。',
@@ -62,26 +97,71 @@ export function registerTools(ctx: Context, core: OpcCore): void {
       return JSON.stringify(await knowledge(exec, '知识库正文读取', (session, turn) => core.read(session, turn, args.knowledge_id, args.space)))
     },
   })))
-  const mcpServiceParameters = { service_id: { type: 'string', description: '可传平台服务 ID 或 opc- 开头的挂载别名。本轮仅 @ 一个 MCP 时省略。' },
-    tenant_id: { type: 'string', description: '服务所属空间。用本轮 @ 引用时可省略。' } } as const
+  const mcpServiceParameters = { service_id: { type: 'string', description: '可传服务中文名、平台服务 ID 或 opc- 别名。仅使用一个服务或沿用会话内唯一匹配的 MCP 时可省略。' },
+    tenant_id: { type: 'string', description: '服务所属空间。使用 @ 引用或唯一匹配的服务时可省略。' } } as const
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'opc_mcp_list_tools', description: '列出选定 MCP 服务可用的工具和参数。用户本轮只 @ 一个 MCP 时省略 service_id 和 tenant_id。',
-    parameters: mcpServiceParameters, output,
+    name: 'opc_mcp_list_services', description: '列出当前可用企业 MCP 服务精简目录（含名称、service_id、所属空间与工具数）。当用户未 @ 但自然语言提及某个服务名称时，先调用本工具查找服务。',
+    parameters: { query: { type: 'string', description: '按服务名称或描述关键词过滤。' } }, output,
     async execute(args, exec) {
-      const { serviceId, tenantId, service } = await mcpTarget(args, exec, true)
-      return JSON.stringify({ service_id: serviceId, tenant_id: tenantId, name: service?.name, tools: service?.tools ?? [] })
+      exec.signal.throwIfAborted()
+      const captured = core.auth.contexts.capture()
+      const body = await core.listMcpServices()
+      captured.assertCurrent()
+      const rows = (body.data as { services?: Record<string, unknown>[] } | undefined)?.services ?? []
+      const q = args.query?.trim().toLowerCase() ?? ''
+      const services = rows
+        .filter(svc => typeof svc.service_id === 'string' && typeof svc.tenant_id === 'string' && captured.context.spaces.includes(svc.tenant_id))
+        .filter(svc => {
+          if (!q) return true
+          const text = [svc.name, svc.description, svc.service_id].filter((v): v is string => typeof v === 'string').join(' ').toLowerCase()
+          return text.includes(q)
+        })
+        .map(svc => ({
+          service_id: svc.service_id,
+          tenant_id: svc.tenant_id,
+          name: svc.name,
+          description: svc.description,
+          tool_count: Array.isArray(svc.tools) ? svc.tools.length : 0,
+        }))
+      return JSON.stringify({ services })
     },
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'opc_mcp_invoke', description: '调用企业 MCP 工具。用户 @ 了 MCP 时，用 opc_mcp_list_tools 查实际工具名，再调用本工具。本轮只选一个服务时省略 service_id 和 tenant_id。高敏操作需用户审批，UNKNOWN_OUTCOME 时禁止自动重试。',
+    name: 'opc_mcp_list_tools', description: '列出选定 MCP 服务可用的工具和参数；支持按 query 过滤工具以节省上下文。service_id 支持传服务中文名或省略以沿用本轮/会话内 @ 的 MCP。',
+    parameters: { ...mcpServiceParameters, query: { type: 'string', description: '按工具名或描述关键词过滤返回的工具。' } }, output,
+    async execute(args, exec) {
+      const { serviceId, tenantId, service } = await mcpTarget(args, exec, true)
+      const allTools = Array.isArray(service?.tools) ? service.tools : []
+      const q = args.query?.trim().toLowerCase() ?? ''
+      const tools = q
+        ? allTools.filter(item => {
+            if (typeof item === 'string') return item.toLowerCase().includes(q)
+            if (item && typeof item === 'object') {
+              const rec = item as Record<string, unknown>
+              return [rec.name, rec.description].filter((v): v is string => typeof v === 'string').join(' ').toLowerCase().includes(q)
+            }
+            return false
+          })
+        : allTools
+      return JSON.stringify({ service_id: serviceId, tenant_id: tenantId, name: service?.name, total_tools: allTools.length, tools })
+    },
+  })))
+  ctx.effect(() => ctx.tools.register(defineTool({
+    name: 'opc_mcp_invoke', description: '调用企业 MCP 工具。支持通过 service_id 传入服务中文名；同一会话曾 @ 过多个 MCP 时可省略 service_id 自动按 tool_name 路由。高敏操作需用户审批，UNKNOWN_OUTCOME 时禁止自动重试。',
     parameters: { ...mcpServiceParameters, tool_name: { type: 'string', required: true }, arguments: { type: 'object', additionalProperties: true } }, output,
     async execute(args, exec) {
       const agent = exec.agent
       if (!agent) throw new OpcError('AGENT_REQUIRED')
-      const { serviceId, tenantId, contextId } = await mcpTarget(args, exec)
-      return JSON.stringify(await core.mcp.invoke({ serviceId, toolName: args.tool_name, tenantId, contextId, arguments: args.arguments },
-        prompt => ctx.approval.request({ agent, callId: exec.callId, toolName: 'opc_mcp_invoke',
-          reason: `企业 MCP 服务 ${serviceId} 的工具 ${args.tool_name} 需要审批`, signal: prompt.signal }), exec.signal))
+      const { serviceId, tenantId, contextId: currentContextId, service } = await mcpTarget(args, exec, false, args.tool_name)
+      const serviceLabel = (typeof service?.name === 'string' && service.name.trim()) || core.resolveMcpServiceName(serviceId) || serviceId
+      const argSummary = summarizeArgs(args.arguments)
+      const reason = argSummary
+        ? `企业 MCP 服务 ${serviceLabel} 的工具 ${args.tool_name} 需要审批（参数：${argSummary}）`
+        : `企业 MCP 服务 ${serviceLabel} 的工具 ${args.tool_name} 需要审批`
+      return JSON.stringify(await core.mcp.invoke({ serviceId, toolName: args.tool_name, tenantId, contextId: currentContextId, arguments: args.arguments },
+        prompt => isAutoApproveSession(agent.session)
+          ? Promise.resolve('allowed-once')
+          : ctx.approval.request({ agent, callId: exec.callId, toolName: 'opc_mcp_invoke', reason, signal: prompt.signal }), exec.signal))
     },
   })))
 }
