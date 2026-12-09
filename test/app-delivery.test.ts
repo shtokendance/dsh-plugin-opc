@@ -2325,8 +2325,7 @@ test('structured delivery reports malformed mounts and unresolved configuration 
       const message = String(error)
       return message.includes('contract.storage_mounts[0]') && message.includes('name, container_path') &&
         message.includes('contract.resources[0].id') && message.includes('shared-lookup') &&
-        message.includes('contract.resources[1].type') &&
-        message.includes('LOGIN_USER') && message.includes('LOGIN_PASSWORD')
+        message.includes('contract.resources[1].type')
     })
     const contexts = new ContextStore()
     contexts.replace({ issuer: 'https://example.test', subject: 'alice', tenant: 'one', spaces: ['one'], generation: 1 })
@@ -2363,6 +2362,9 @@ test('structured delivery reports malformed mounts and unresolved configuration 
     assert.equal((await validate(corrected)).valid, true)
     assert.equal((await validate({ ...corrected, contract: { ...corrected.contract,
       configs: [], resources: [], storage_mounts: [] } })).valid, true)
+    assert.equal((await validate({ ...corrected, contract: { ...corrected.contract,
+      configs: [], resources: [], storage_mounts: [], credential_sources: undefined,
+      auth_profiles: { login: { login_url: '/api/login', username_env: 'LOGIN_USER', password_env: 'LOGIN_PASSWORD' } } } })).valid, true)
     assert.equal((await validate({ ...corrected, unresolved: ['等待确认资源'], contract: { ...corrected.contract,
       configs: [] } }, true)).valid, true)
   } finally {
@@ -2681,6 +2683,66 @@ test('plaintext input, generated values and final configuration artifacts stay c
     assert.equal(requestedConfig.find(row => row.key === 'FIELD_KEY')?.value, generated)
     assert.equal(requestedConfig.find(row => row.key === 'FIELD_KEY')?.preserve_on_upgrade, true)
     assert.equal(requestedConfig.find(row => row.key === 'APP_PASSWORD')?.value, rows[1].value)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('structured delivery rejects blocking Step 2 on missing credentials while allowing external authorization blockers', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'opc-auth-blockers-'))
+  try {
+    const source = join(home, 'source')
+    const root = join(home, 'job')
+    const url = 'http://test-app.apps.opc.test'
+    await mkdir(source)
+    await writeFile(join(source, 'main.py'), 'from fastapi import FastAPI\napp = FastAPI()\n@app.get("/api/sso")\ndef sso():\n    return {"ok": True}\n')
+    await worker({ action: 'prepare', root, source, slug: 'test-app', url })
+    const base = proposal(url)
+    const validate = (candidate: AppDocument) =>
+      worker({ action: 'validate', root, proposal: candidate, allow_unresolved: true })
+    const blockedByCredential = {
+      ...base,
+      delivery_format: 1,
+      config_format: 1,
+      readiness: { outcome: 'blocked', reason: '缺少管理员账号' },
+      unresolved: ['请提供初始管理员账号和密码'],
+      contract: { ...base.contract, configs: [], resources: [], storage_mounts: [] },
+    }
+    await assert.rejects(validate(blockedByCredential), /auth_blockers|第 3 步|unresolved/)
+    await assert.rejects(validate({
+      ...blockedByCredential,
+      contract: {
+        ...blockedByCredential.contract,
+        auth_blockers: [{
+          question: '请提供初始管理员账号和密码',
+          evidence: ['main.py:3'],
+          affected: ['/api/sso'],
+          action: '请用户提供账号密码',
+          reason: 'missing_credential',
+        }],
+      },
+    }), /auth_blockers|external_authorization|role_change/)
+    const blockedBySso = {
+      ...base,
+      delivery_format: 1,
+      config_format: 1,
+      readiness: { outcome: 'blocked', reason: '需要确认企业 SSO 授权方式' },
+      unresolved: ['是否启用企业 SSO 登录？'],
+      contract: {
+        ...base.contract,
+        configs: [],
+        resources: [],
+        storage_mounts: [],
+        auth_blockers: [{
+          question: '是否启用企业 SSO 登录？',
+          evidence: ['main.py:3'],
+          affected: ['/api/sso'],
+          action: '确认是否启用企业 SSO 授权',
+          reason: 'external_authorization',
+        }],
+      },
+    }
+    assert.equal((await validate(blockedBySso)).valid, true)
   } finally {
     await rm(home, { recursive: true, force: true })
   }

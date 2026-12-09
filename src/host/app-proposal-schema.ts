@@ -25,7 +25,7 @@ export function proposalParameters(port: number, portLocked: boolean, updating: 
     issues: { ...objects, items: { ...object, properties: {
       id: text, evidence: text, impact: text, recommendation: text,
     } } },
-    unresolved: { ...strings, description: '仅填写必须由用户处理的部署阻塞。鉴权阻塞项与 contract.auth_blockers 的 question 保持一致。' },
+    unresolved: { ...strings, description: '仅填写必须由用户先做架构或数据决策的部署阻塞。缺值运行配置放入 contract.configs（value_plan.kind=input）留到第 3 步；上线后核验凭据可后补，不要写入此项。外部授权或角色变更阻塞须与 contract.auth_blockers 的 question 保持一致。' },
     changes: { ...objects, items: { ...object, properties: {
       id: text, path: text, reason: text, group: str,
       content: { ...str, description: '完整文件内容；已通过 opc_delivery_propose_file 暂存的文件省略该字段' },
@@ -78,7 +78,7 @@ export function proposalParameters(port: number, portLocked: boolean, updating: 
           name: str, kind: str, container_path: str, purpose: str, resource_id: str,
         } },
       },
-      credential_sources: { ...object, description: '用于部署核验的已有凭据源码引用。键是登录凭据的引用名，值为 {path,keys} 或 {path,line,name}。鉴权使用的引用名须与 configs 或本对象对应。' },
+      credential_sources: { ...object, description: '可选。仅当源码中已有可用于部署核验的明文凭据时填写。键是登录凭据引用名，值为 {path,keys} 或 {path,line,name}。auth_profiles 中的环境变量引用无需强制写入 configs 或本对象。' },
       auth_profile: { ...object, description: '保留原认证；凭据只写运行时环境变量名', properties: {
         page_auth_required: bool, api_auth_required: bool, username_env: str, password_env: str,
         token_env: str, login_url: str, login_method: str, token_json_path: str,
@@ -89,9 +89,9 @@ export function proposalParameters(port: number, portLocked: boolean, updating: 
         auth: { ...object, required: true, properties: { type: { ...text, enum: ['none', 'header', 'bearer'] }, profile: str, header: str, env: str } },
         evidence: { ...strings, required: true, description: '读取工具返回的源码位置数组，例如 ["server.mjs:42"]' },
       } } },
-      auth_blockers: { ...objects, description: '只填确实阻塞改造的外部授权或角色决定。', items: { ...object, properties: {
+      auth_blockers: { ...objects, description: '只填确实阻塞改造的外部授权或角色决定；缺值运行配置请留到第 3 步，核验凭据可后补。', items: { ...object, properties: {
         question: text, evidence: { ...strings, required: true }, affected: { ...strings, required: true }, action: text,
-        reason: { ...text, enum: ['external_authorization', 'missing_credential', 'role_change'] },
+        reason: { ...text, enum: ['external_authorization', 'role_change'] },
       } } },
       apis: { ...objects, required: true, description: '填写用于部署核验的真实接口，没有时为 []。auth 写入实际规则，仅沿用共同规则时可省略。', items: { ...object, properties: {
         id: text, method: text, path: text, purpose: text,

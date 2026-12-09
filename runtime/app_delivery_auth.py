@@ -177,7 +177,7 @@ def verification_credential_fields(contract):
     return [{"key": key, "kind": kind} for key, kind in fields.items()]
 
 
-def validate_auth_questions(proposal):
+def validate_auth_questions(proposal, *, allow_missing_credential=True):
     """Technical uncertainty is returned to the model, not turned into a user prompt."""
     errors = []
     contract = proposal.get('contract', {})
@@ -186,13 +186,20 @@ def validate_auth_questions(proposal):
     if not isinstance(blockers, list):
         errors.append('auth_blockers 必须是数组')
         blockers = []
-    valid_reasons = {'external_authorization', 'missing_credential', 'role_change'}
+    valid_reasons = {'external_authorization', 'missing_credential', 'role_change'} if allow_missing_credential else {'external_authorization', 'role_change'}
     for question in dict.fromkeys(questions):
-        if re.search(r'令牌|token|登录|账密|凭据|授权码', question, re.I):
+        if re.search(r'令牌|token|登录|账密|账号|密码|凭据|授权码', question, re.I):
             q_trimmed = question.strip()
             matched = [b for b in blockers if isinstance(b, dict) and str(b.get('question', '')).strip() == q_trimmed]
             if not any(b.get('evidence') and b.get('affected') and b.get('action') and b.get('reason') in valid_reasons for b in matched):
-                if matched:
+                if not allow_missing_credential:
+                    if matched:
+                        detail = '对应的 auth_blockers 项缺少非空的 evidence/affected/action 或有效 reason（external_authorization/role_change）；缺少运行时账密请写入 contract.configs（value_plan.kind=input）留到第 3 步填写，仅用于上线后核验的凭据可后补，不要阻塞第 2 步'
+                    elif blockers:
+                        detail = 'contract.auth_blockers[].question 必须与 unresolved 中的问题文本完全一致，且仅允许 external_authorization 或 role_change 阻塞'
+                    else:
+                        detail = '缺少运行时账密或令牌请写入 contract.configs（value_plan.kind=input）留到第 3 步填写；仅用于上线后核验的凭据可后补，不要写入 unresolved 阻塞改造。确属外部授权或角色变更阻塞时，请在 contract.auth_blockers 提供 evidence/affected/action 及 external_authorization/role_change'
+                elif matched:
                     detail = '对应的 auth_blockers 项缺少非空的 evidence/affected/action 或有效 reason（external_authorization/missing_credential/role_change）'
                 elif blockers:
                     detail = 'contract.auth_blockers[].question 必须与 unresolved 中的问题文本完全一致'

@@ -586,28 +586,6 @@ def delivery_declaration_errors(contract, *, complete=True):
             if isinstance(identifier, str) and identifier.strip() and identifier not in bound_resources:
                 errors.append(f"contract.resources[{index}].id 引用 {identifier}，但没有对应的配置字段或挂载绑定")
 
-    keys = {item["key"] for item in config_rows if isinstance(item.get("key"), str)}
-    sources = contract.get("credential_sources")
-    if isinstance(sources, dict):
-        keys.update(sources)
-
-    def check_reference(field, key):
-        if isinstance(key, str) and d.ENV_NAME.fullmatch(key) and key not in keys:
-            errors.append(f"{field} 引用 {key}，但未在 contract.configs 或 contract.credential_sources 声明来源")
-
-    profiles = contract.get("auth_profiles")
-    named_profiles = [(f"auth_profiles.{name}", profile) for name, profile in profiles.items()] if isinstance(profiles, dict) else []
-    for field, profile in [("auth_profile", contract.get("auth_profile")), *named_profiles]:
-        if isinstance(profile, dict):
-            for key in ("username_env", "password_env", "token_env"):
-                check_reference(f"contract.{field}.{key}", profile.get(key))
-    for collection in ("apis", "pages", "auth_rules"):
-        entries = contract.get(collection)
-        if isinstance(entries, list):
-            for index, entry in enumerate(entries):
-                auth = entry.get("auth") if isinstance(entry, dict) else None
-                if isinstance(auth, dict) and auth.get("type") in ("header", "bearer") and not auth.get("profile"):
-                    check_reference(f"contract.{collection}[{index}].auth.env", auth.get("env"))
     return errors
 
 
@@ -925,7 +903,10 @@ def resolve_and_enrich_proposal(
             lambda: d.validate_credential_references(contract),
         ]
         if structured_delivery:
-            checks.append(lambda: read_verification_credentials(source, contract))
+            checks.extend([
+                lambda: validate_auth_questions(proposal, allow_missing_credential=False),
+                lambda: read_verification_credentials(source, contract),
+            ])
         else:
             checks.extend([
                 lambda: validate_auth_questions(proposal),
