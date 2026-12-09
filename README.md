@@ -193,25 +193,25 @@ npm run build
 
 ### 发布到 npm
 
-在无未提交文件的发布分支上执行，默认是 `release`。例如 npm 最新版是 `0.1.83`，则从已测试的 `0.1.84-beta` 发布 `0.1.84`。macOS 和 Windows 入口使用同一套参数。
+在干净的 `release` 分支上执行。脚本会先同步远端并检查发布条件，再从已测试的 beta 推导正式版本。例如 `0.1.85-beta` 会发布为 `0.1.85`。
 
 **macOS 或 Linux**
 
 ```sh
-./scripts/release-npm.sh --check --sync --version 0.1.84
-./scripts/release-npm.sh --sync --version 0.1.84 --git-tag auto --push-tag
+./scripts/release-npm.sh
 ```
 
 **Windows PowerShell**
 
 ```powershell
-.\scripts\release-npm.ps1 --check --sync --version 0.1.84
-.\scripts\release-npm.ps1 --sync --version 0.1.84 --git-tag auto --push-tag
+.\scripts\release-npm.ps1
 ```
 
-正式执行会创建 `chore/release-<版本>`，更新版本和锁文件，构建并跑测试，再发布安装包。核对公开安装包和 npm 标签后，脚本推送正式版本提交；指定 `--push-tag` 时一并推送 Git Tag。已有版本的 `v*` Tag 触发 GitHub Actions 时，工作流会识别 npm 已发布的版本并跳过重复上传。
+需要指定特殊正式版本时，加 `--version`，例如 `./scripts/release-npm.sh --version 0.2.0`。指定版本必须高于目标 npm 标签当前指向的版本，源码仍须来自待发布的 beta。可以加 `--check` 只看发布计划。
 
-如果 npm 已接收但仍在处理，或验证后 Git 推送失败，留在发布分支，用原发布参数加 `--resume` 继续核对并同步 Git。只有 npm 明确拒绝发布且后来解决了原因，才使用 `--retry-publish`。构建或测试失败时，先查看输出并处理发布分支上的未提交修改。
+正式执行会创建 `chore/release-<版本>`，更新版本和锁文件，构建并跑测试，再发布安装包。核对公开安装包和 npm 标签后，默认一并推送 `release` 和 `v<版本>` Git Tag。GitHub Actions 会识别 npm 已有的正式版本并跳过重复上传。
+
+如果 npm 已接收但仍在处理，或 Git 推送失败，留在 `chore/release-<版本>` 分支重跑同一命令即可继续核验。使用过自定义参数时，重跑也带上相同参数。若 npm 明确拒绝上传，修复原因后加 `--retry-publish`。构建或测试失败时，先依据输出检查发布分支上的未提交修改。
 
 #### 更换发布电脑
 
@@ -236,10 +236,10 @@ cd dsh-plugin-opc
 
 | 参数 | 用途和默认值 |
 | --- | --- |
-| `--version 0.1.84` | 核对预期正式版本。默认从当前 beta 推导，仍需符合补丁版本规则。 |
+| `--version 0.2.0` | 指定高于 npm 当前版本的特殊正式版本。省略时使用当前 beta 对应的正式版本。 |
 | `--remote origin`、`--branch release` | Git 远端和发布分支。 |
-| `--sync` | 发布和预检前将当前发布分支快进到远端。 |
-| `--git-tag auto`、`--push-tag` | `auto` 生成 `v<版本>`，也可传自定义 Tag。只指定 `--git-tag` 时 Tag 留在本地；`--push-tag` 单独使用时采用自动名称。 |
+| `--sync`、`--no-sync` | 默认发布和预检前将当前发布分支快进到远端。可用 `--no-sync` 跳过快进。 |
+| `--git-tag auto`、`--push-tag`、`--no-push-tag` | 官方 registry 默认生成并推送 `v<版本>`。只指定 `--git-tag` 时 Tag 留在本地，可以和 `--push-tag` 一起使用。`--git-tag none` 跳过打标签。 |
 | `--npm-registry URL`、`--npm-tag latest` | 默认用 npm 官方 HTTPS registry 和 `latest`。自定义 npm 标签从该标签取版本基准，标签还不存在时用 `latest`。自定义 registry 若要推送 Git Tag，请使用非 `v` 开头的 Tag，以免触发官方 npm 工作流。 |
 | `--npm-userconfig 路径` | 指定已有的 npm 用户配置文件，默认沿用 npm 本机配置。 |
 | `--pack-dir 路径` | 默认输出到 `node_modules/.cache/opc-npm-releases`。自定义时可选仓库外目录或 Git 已忽略的目录。 |
