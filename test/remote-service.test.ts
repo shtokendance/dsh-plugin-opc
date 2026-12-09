@@ -84,3 +84,69 @@ test('checkNpmPackageUpdate still succeeds when one registry fails', async () =>
     hasUpdate: true,
   })
 })
+
+test('checkNpmPackageUpdate ignores beta and other prerelease versions from registries', async () => {
+  const onlyPrerelease: typeof fetch = async (input) => {
+    const url = String(input)
+    if (url.includes('npmmirror')) {
+      return new Response(JSON.stringify({ version: '0.1.83-beta.1' }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ version: '0.1.83-rc.1' }), { status: 200 })
+  }
+
+  assert.deepEqual(
+    await checkNpmPackageUpdate('0.1.82', onlyPrerelease, [
+      'https://registry.npmmirror.com/dsh-plugin-opc/latest',
+      'https://registry.npmjs.org/dsh-plugin-opc/latest',
+    ]),
+    {
+      currentVersion: '0.1.82',
+      latestVersion: '',
+      hasUpdate: false,
+    },
+  )
+
+  const mixedVersions: typeof fetch = async (input) => {
+    const url = String(input)
+    if (url.includes('npmmirror')) {
+      return new Response(JSON.stringify({ version: '0.1.84-beta.1' }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ version: '0.1.83' }), { status: 200 })
+  }
+
+  assert.deepEqual(
+    await checkNpmPackageUpdate('0.1.82', mixedVersions, [
+      'https://registry.npmmirror.com/dsh-plugin-opc/latest',
+      'https://registry.npmjs.org/dsh-plugin-opc/latest',
+    ]),
+    {
+      currentVersion: '0.1.82',
+      latestVersion: '0.1.83',
+      hasUpdate: true,
+    },
+  )
+
+  const stableRelease: typeof fetch = async () => new Response(JSON.stringify({ version: '0.1.83' }), { status: 200 })
+  assert.deepEqual(
+    await checkNpmPackageUpdate('0.1.83-beta.1', stableRelease, [
+      'https://registry.npmjs.org/dsh-plugin-opc/latest',
+    ]),
+    {
+      currentVersion: '0.1.83-beta.1',
+      latestVersion: '0.1.83',
+      hasUpdate: true,
+    },
+  )
+
+  const nextBeta: typeof fetch = async () => new Response(JSON.stringify({ version: '0.1.83-beta.2' }), { status: 200 })
+  assert.deepEqual(
+    await checkNpmPackageUpdate('0.1.83-beta.1', nextBeta, [
+      'https://registry.npmjs.org/dsh-plugin-opc/latest',
+    ]),
+    {
+      currentVersion: '0.1.83-beta.1',
+      latestVersion: '',
+      hasUpdate: false,
+    },
+  )
+})
