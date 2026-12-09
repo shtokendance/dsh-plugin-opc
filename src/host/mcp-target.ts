@@ -19,6 +19,19 @@ function parseMcpRef(raw: string): { contextId: string; tenantId: string; servic
   }
 }
 
+function formatServiceCandidates(services: Record<string, unknown>[]): string {
+  return services
+    .slice(0, 6)
+    .map(svc => {
+      const name = typeof svc.name === 'string' && svc.name.trim() ? svc.name.trim() : String(svc.service_id ?? '')
+      const tenant = typeof svc.tenant_name === 'string' && svc.tenant_name.trim()
+        ? svc.tenant_name.trim()
+        : String(svc.tenant_id ?? '')
+      return tenant ? `${name}（空间 ${tenant}）` : name
+    })
+    .join('、')
+}
+
 function serviceHasTool(service: Record<string, unknown>, toolName: string): boolean {
   if (!Array.isArray(service.tools)) return false
   return service.tools.some(item => {
@@ -92,7 +105,10 @@ export async function resolveMcpTarget(core: OpcCore, input: { service_id?: stri
           const svc = toolMatches[0]
           return { serviceId: String(svc.service_id), tenantId: String(svc.tenant_id), contextId: currentId, service: svc }
         }
-        throw new OpcError('MCP_SERVICE_REQUIRED', '本会话涉及多个 MCP 服务，请通过 service_id（支持服务名）或 @ 指定具体服务。')
+        const candidateList = formatServiceCandidates(rows.filter(svc =>
+          typeof svc.service_id === 'string' && typeof svc.tenant_id === 'string' &&
+          candidateKeys.has(`${svc.tenant_id}\0${svc.service_id}`)))
+        throw new OpcError('MCP_SERVICE_REQUIRED', `本会话涉及多个 MCP 服务（${candidateList}），请通过 service_id（支持服务名）或 @ 指定具体服务。`)
       }
     }
   }
@@ -123,7 +139,7 @@ export async function resolveMcpTarget(core: OpcCore, input: { service_id?: stri
     : []
   const matches = exactId.length ? exactId : aliasMatches.length ? aliasMatches : exactName.length ? exactName : fuzzyName
   if (!matches.length) throw new OpcError('MCP_SERVICE_NOT_FOUND', '当前空间找不到可用的 MCP 服务，请核对服务名称或从 @ 菜单选择。')
-  if (matches.length !== 1) throw new OpcError('MCP_SERVICE_REQUIRED', '匹配到多个 MCP 服务，请提供更精确的服务名称或用 @ 指定。')
+  if (matches.length !== 1) throw new OpcError('MCP_SERVICE_REQUIRED', `匹配到多个 MCP 服务：${formatServiceCandidates(matches)}，请提供更精确的服务名称、指定 tenant_id 或用 @ 选择。`)
   const service = matches[0]
   return { serviceId: String(service.service_id), tenantId: String(service.tenant_id), contextId: currentId, service }
 }
