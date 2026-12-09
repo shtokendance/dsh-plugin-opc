@@ -29,13 +29,13 @@
 - `configs` 只列应用实际使用的环境变量。每个条目填写 `key, description, required, secret, default`，可用 `source: {path, keys}` 引用真实配置。`default` 或 `app_default` 填源码确认的值；用户给出的本次实际值写 `value`。选择平台资源时填写 `resource_id` 和 `resource_key`，使用 `config_values` 读取已选字段的实际值。配置文件本身通过改造差异展示并随应用包保存。
 - 每个必填配置都在 `value_plan.kind` 声明可执行的来源。`default` 用经源码证实的默认值，`source` 用真实原配置引用，`resource` 用资源及字段映射，`input` 由用户在第 3 步运行配置表单填写，`generate` 由系统按规格生成。生成项须为敏感配置，另填 `bytes`（16–128 个随机字节）和 `encoding`（`base64`、`base64url` 或 `hex`），均须符合源码实际约束。使用提交工具为当前任务提供的取值方式。
 - 用 `config_values` 核对当前任务已取得的配置值。部署会话、交付 JSON 和确认表单展示实际值，用户可以替换未锁定的配置。还未取得的值明确标为待填写。
-- 提交 `readiness.outcome: ready` 前，逐项对照实际源码和已答复内容，确认运行配置全部写入 `contract.configs`。确实无运行配置时填 `[]`。可在 `configuration_review` 补充核对说明和实际读取的 `文件:行号`。资源 ID 应对应配置、挂载或数据计划。鉴权引用名须对应已声明的配置或凭据来源。
+- 提交 `readiness.outcome: ready` 前，逐项对照实际源码和已答复内容，确认运行配置全部写入 `contract.configs`。确实无运行配置时填 `[]`。可在 `configuration_review` 补充核对说明和实际读取的 `文件:行号`。资源 ID 应对应配置、挂载或数据计划。
 - `storage_mounts` 必须完整列出。没有挂载时填 `[]`。每项填写 `name, kind, container_path`，其中 `kind` 用 `state-data`、`sqlite`、`uploads`、`exports` 或 `backups`，可写 `purpose, resource_id`。使用规范的容器内绝对目录，例如 `/app/data`，按需声明资源引用。
 - `apis` 和 `pages` 填写部署与核验需要的路由及证据。插件不会回填扫描出来的路由。复用一条已证实的共同鉴权规则时写 `auth_rules`，特殊路由通过自身 `auth` 声明例外。cookie 登录用 `auth_profiles` 记录登录路由和用户名、口令的配置引用，规则绑定需授权页面或 API，不在公开登录路由上声明已有登录。接口结构见 `contract.md` 中的 API、页面和认证协议章节。无接口填 `[]`。写入、删除、外部操作的 `confirmation_required` 必须为 true。
 - `verification.targets` 可选，用于记录部署后可单独核对的只读业务目标。每项填唯一 `id`、`kind` 和要核对的 `expected`。`operation` 用实际的 `operation` ID 引用 `effect: read` 的契约操作。`http` 用源码确认只读的 `path`、`method`（GET 或 HEAD）和 `evidence`（源码行号数组）。
 - `data_plan` 填写 `strategy, summary, recovery`。策略及其附加字段按本次加载的技能填写。
 - 可用 `read_source_connection` 读取真实的应用配置引用 `source: {path,keys}`。本机有 `psql` 时可查 PostgreSQL 结构或传 `schema,table` 查行数。有 `redis-cli` 时传源码证实的 `key` 查看该键的类型和有效期。
-- 仅供受保护接口核验的登录凭据是可选项，待有可用值后再单独核验。源码已有可用凭据时，用 `credential_sources` 引用。键与部署核验登录方式里的引用名对应，值为真实配置字段 `{path,keys}` 或源码明文常量位置 `{path,line,name}`。打包器按引用取值存入本机凭据存储，只用于应用核验。密码散列不能作为登录凭据。
+- 仅供受保护接口核验的登录凭据是可选项，待有可用值后再单独核验，不要因此写入 `unresolved` 或阻塞第 2 步。源码已有可用凭据时，用 `credential_sources` 引用。键与部署核验登录方式里的引用名对应，值为真实配置字段 `{path,keys}` 或源码明文常量位置 `{path,line,name}`。打包器按引用取值存入本机凭据存储，只用于应用核验。密码散列不能作为登录凭据。
 - `delivery.json` 记录 `format: 1, slug, base_version, summary, contract, files, effective_configs`。每个 `files` 项记录 `path, reason, sha256`，`effective_configs` 记录当前配置值及来源。插件绑定基线，打包器生成 `app.tar` 和 `delivery.json` 并校验散列。用户最终确认的生效配置和挂载归入同一部署版本。
 
 ## 启动入口校验
