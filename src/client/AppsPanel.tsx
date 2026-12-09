@@ -17,7 +17,6 @@ import type {
 } from './api.ts'
 import { SourceDriftModal } from './SourceDriftModal.tsx'
 import { AppDeleteModal } from './AppDeleteModal.tsx'
-import { AppDeliveryArtifacts } from './AppDeliveryArtifacts.tsx'
 import { DeletedAppBackupsView } from './DeletedAppBackupsView.tsx'
 import { buildDetailRepairFeedback, detectRuntimeLogFailure, resolveFallbackModelSelection } from './detail-repair.ts'
 import { getIntlLocale, useI18n, translate, type ClientLocale } from './i18n.tsx'
@@ -75,7 +74,7 @@ function runtimeOperationNeedsCheck(operation?: RuntimeOperation | null) {
   return Boolean(operation && (operation.state === 'unknown' || operation.state === 'recovery_unknown' || (operation.state === 'failed' && operation.kind === 'restart')))
 }
 
-type DetailTab = 'artifacts' | 'configs' | 'storage' | 'versions' | 'logs' | 'resources'
+type DetailTab = 'configs' | 'storage' | 'versions' | 'logs' | 'resources'
 type LogSubTab = 'runtime' | 'build' | 'dockerfile'
 
 interface OpcRuntimeConfig {
@@ -3247,7 +3246,6 @@ export function AppsPanel({
       storage: t("apps.storage"),
       versions: t("apps.versions_2", { n: visibleVersions.length }),
       logs: t("apps.logsAndDockerfile"),
-      artifacts: t("apps.deploymentRecords"),
       ...(showResourceDashboard ? { resources: t("apps.resourceDashboard") } : {}),
     }
 
@@ -3461,19 +3459,6 @@ export function AppsPanel({
 
           <div id={`${formId}-detail-panel`} role="tabpanel" aria-labelledby={`${formId}-tab-${detailTab}`} tabIndex={0}
             className={logView ? 'oa-detail-tab-panel oa-detail-log-panel' : 'oa-detail-tab-panel'}>
-          {detailTab === 'artifacts' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-              <AppDeliveryArtifacts
-                api={api}
-                contextId={contextId}
-                slug={detailApp.slug}
-                version={detailApp.current_version}
-                readOnly={readOnly}
-                onOpenVerification={job => void resumeWizardJob(job, 4)}
-              />
-            </div>
-          )}
-
           {/* Tab 2: Configs */}
           <NoticeModal
             open={Boolean(detailTab === 'configs' && api.appRuntimeStatus && currentRuntimeError)}

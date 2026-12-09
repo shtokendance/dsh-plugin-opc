@@ -213,6 +213,7 @@ export function OpcSettingsPanel({
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
+  const [clearingCache, setClearingCache] = useState(false)
   const [platformBase, setPlatformBase] = useState('https://aiwork.benlai.com')
   const [workbenchName, setWorkbenchName] = useState(DEFAULT_WORKBENCH_NAME)
   const [appDefaultPort, setAppDefaultPort] = useState('8080')
@@ -265,6 +266,33 @@ export function OpcSettingsPanel({
       })
     } finally {
       setTesting(false)
+    }
+  }
+
+  const handleClearLocalCache = async () => {
+    if (!api.appClearLocalCache || clearingCache) return
+    setClearingCache(true)
+    setError('')
+    setNotice(null)
+    try {
+      const res = JSON.parse(await api.appClearLocalCache()) as { removed_jobs?: number; freed_bytes?: number }
+      const removed = res.removed_jobs ?? 0
+      const freed = res.freed_bytes ?? 0
+      const sizeText = freed >= 1024 * 1024
+        ? `${(freed / (1024 * 1024)).toFixed(1)} MB`
+        : freed >= 1024
+          ? `${(freed / 1024).toFixed(1)} KB`
+          : `${freed} B`
+      setNotice({
+        kind: removed > 0 ? 'ok' : 'info',
+        text: removed > 0
+          ? `已清理 ${removed} 个本机缓存任务，释放 ${sizeText} 磁盘空间`
+          : '当前没有可清理的本机打包缓存',
+      })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '清理本机打包缓存失败')
+    } finally {
+      setClearingCache(false)
     }
   }
 
@@ -433,6 +461,25 @@ export function OpcSettingsPanel({
             {t("settings.defaultContainerListeningPortForNew")}
           </p>
         </div>
+
+        {api.appClearLocalCache && (
+          <div className="opc-settings-field" style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--oa-line, #e2e8f0)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+              <span className="opc-settings-label" style={{ margin: 0 }}>本机打包缓存</span>
+              <button
+                type="button"
+                className="opc-settings-btn-test"
+                disabled={loading || saving || clearingCache}
+                onClick={() => void handleClearLocalCache()}
+              >
+                {clearingCache ? '正在清理…' : '清理本机打包缓存'}
+              </button>
+            </div>
+            <p className="opc-settings-help">
+              仅清理本机已结束任务的临时源码与交付包副本（可释放磁盘空间），不影响线上运行的应用和服务器历史版本。
+            </p>
+          </div>
+        )}
       </section>
 
       <div className="opc-settings-footer">

@@ -120,6 +120,7 @@ function registerPanels(ctx: Context): void {
     appDeleteVolumeBackup: (...args) => unwrap(wire.appDeleteVolumeBackup!(...args)),
     appDownload: (...args) => unwrap(wire.appDownload!(...args)),
     appSaveDownload: (...args) => unwrap(wire.appSaveDownload(...args)),
+    appClearLocalCache: () => unwrap(wire.appClearLocalCache!()),
     state: () => unwrap(wire.state()),
     watchState: signal => wire.watchState(signal),
     startLogin: () => unwrap(wire.startLogin()),

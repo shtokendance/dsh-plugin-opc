@@ -574,6 +574,44 @@ export class AppDelivery {
       return true
     })
   }
+  private async directoryByteSize(dir: string): Promise<number> {
+    let total = 0
+    for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+      const full = join(dir, entry.name)
+      if (entry.isSymbolicLink()) continue
+      if (entry.isDirectory()) total += await this.directoryByteSize(full)
+      else if (entry.isFile()) total += (await stat(full).catch(() => ({ size: 0 }))).size
+    }
+    return total
+  }
+  async clearLocalCache(): Promise<{ removed_jobs: number; freed_bytes: number }> {
+    const context = this.core.auth.contexts.applicationContextId
+    if (!context) return { removed_jobs: 0, freed_bytes: 0 }
+    const directory = this.scope(context).directory
+    let removedJobs = 0
+    let freedBytes = 0
+    for (const id of await this.localJobIds(directory)) {
+      if (this.busy.has(id) || this.analyses.has(id)) continue
+      await this.exclusive(id, async () => {
+        const entry = await this.open(directory, id).catch(() => undefined)
+        if (!entry) return
+        const { root, job } = entry
+        if (['importing', 'analyzing', 'preparing', 'publishing', 'building', 'verifying'].includes(job.status)) return
+        if (!job.published && !job.superseded && ['draft', 'review', 'ready'].includes(job.status)) return
+        const size = await this.directoryByteSize(root)
+        const keys = ['orig-', 'draft-', 'generated-config-', 'confirm-', 'admin-reply-'].map(prefix => prefix + id)
+        for (const revision of await readdir(root).catch(() => [] as string[])) {
+          if (/^[a-f0-9]{32}$/.test(revision)) keys.push(`verification-credentials-${id}-${revision}`)
+        }
+        await rm(root, { recursive: true, force: true })
+        await Promise.allSettled(keys.map(key => this.credentials.delete?.(key) ?? this.credentials.write(key, {})))
+        removedJobs += 1
+        freedBytes += size
+      })
+    }
+    if (removedJobs > 0) this.core.emit('change')
+    return { removed_jobs: removedJobs, freed_bytes: freedBytes }
+  }
   async list(expected: string) {
     const scope = this.scope(expected)
     const jobs = await Promise.all((await this.localJobIds(scope.directory)).map(async id => {
