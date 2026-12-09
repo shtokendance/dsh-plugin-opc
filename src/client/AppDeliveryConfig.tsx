@@ -121,6 +121,8 @@ export function AppDeliveryConfig({
   publishIssues,
   structuredDelivery = false,
   runtimeEditableKeys,
+  hidePortConfig = false,
+  allowRuntimeAdd = false,
 }: {
   configs: AppConfigItem[]
   allowNew?: boolean
@@ -132,6 +134,8 @@ export function AppDeliveryConfig({
   publishIssues?: ReadonlyMap<number, ConfigPublishIssue>
   structuredDelivery?: boolean
   runtimeEditableKeys?: ReadonlySet<string>
+  hidePortConfig?: boolean
+  allowRuntimeAdd?: boolean
   onChange: (items: AppConfigItem[]) => void
 }) {
   const { locale, t } = useI18n()
@@ -249,7 +253,8 @@ export function AppDeliveryConfig({
       (item.value_source === 'original' && original?.has_original_value)
     ))
     const isBound = Boolean(item.resource_id)
-    const valueReadOnly = isPortLocked || (onlineRuntime ? !runtimeEditableKeys.has(item.key) : readOnly && isBound)
+    const canEditCustomOnline = Boolean(onlineRuntime && allowRuntimeAdd && item.is_custom)
+    const valueReadOnly = isPortLocked || (onlineRuntime ? !(runtimeEditableKeys.has(item.key) || canEditCustomOnline) : readOnly && isBound)
     const boundValue = (config: AppConfigItem) => {
       if (onlineRuntime && config.effective_value !== undefined) return config.effective_value
       const resource = resources.find(r => r.id === config.resource_id)
@@ -292,7 +297,7 @@ export function AppDeliveryConfig({
                 aria-invalid={keyIssue ? true : undefined}
                 aria-describedby={keyIssue ? issueId : undefined}
                 value={item.key}
-                disabled={readOnly}
+                disabled={onlineRuntime ? !allowRuntimeAdd : readOnly}
                 placeholder={t("apps.config.envVarNameEGWebhook")}
                 className="oa-input oa-mono oa-cfg-key-input"
                 onChange={e =>
@@ -325,7 +330,7 @@ export function AppDeliveryConfig({
                 {t("apps.config.reset")}
               </button>
             )}
-            {!original && !readOnly && (
+            {!original && (!readOnly || (onlineRuntime && allowRuntimeAdd)) && (
               <button
                 type="button"
                 className="oa-btn oa-btn-xs oa-btn-danger"
@@ -503,7 +508,7 @@ export function AppDeliveryConfig({
 
   const indexedConfigs = configs.map((item, index) => ({ item, index }))
   const primaryConfigs = compact ? indexedConfigs : indexedConfigs.filter(({ item }) => !isContainerDefaultConfig(item))
-  const containerDefaultConfigs = compact ? [] : indexedConfigs.filter(({ item }) => isContainerDefaultConfig(item))
+  const containerDefaultConfigs = compact ? [] : indexedConfigs.filter(({ item }) => isContainerDefaultConfig(item) && !(hidePortConfig && item.key.toUpperCase() === 'PORT'))
 
   const hasContainerIssue = containerDefaultConfigs.some(({ item, index }) => {
     const orig = originals.find(o => o.key === item.key)
@@ -552,7 +557,7 @@ export function AppDeliveryConfig({
               </p>
             )}
           </div>
-          {!readOnly && allowNew && (
+          {(!readOnly || (onlineRuntime && allowRuntimeAdd)) && allowNew && (
             <button
               type="button"
               className="oa-btn oa-btn-sm"
@@ -576,7 +581,7 @@ export function AppDeliveryConfig({
         </div>
       )}
 
-      {configs.length > 0 && primaryConfigs.length === 0 && !hasContainerIssue && (
+      {configs.length > 0 && primaryConfigs.length === 0 && containerDefaultConfigs.length > 0 && !hasContainerIssue && (
         <div className="oa-alert oa-alert-ok">
           {t("apps.config.noExternalDatabaseOrSecretConfiguration")}
         </div>
