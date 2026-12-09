@@ -694,6 +694,7 @@ export function AppsPanel({
   const runtimeContext = useRef(contextId)
   runtimeContext.current = contextId
   const [detailNotice, setDetailNotice] = useState<string | null>(null)
+  const [downloadingArtifact, setDownloadingArtifact] = useState<string | null>(null)
   const [detailHealthCheck, setDetailHealthCheck] = useState<(AppHealthCheck & { slug: string }) | null>(null)
   const [versionsError, setVersionsError] = useState<string | null>(null)
   const [logsError, setLogsError] = useState<string | null>(null)
@@ -1806,7 +1807,13 @@ export function AppsPanel({
     }
   }
 
+  const isDownloadingArtifact = (slug: string, selection: Record<string, unknown>) =>
+    downloadingArtifact === JSON.stringify({ slug, ...selection })
+
   const handleDownloadPlatformArtifact = async (slug: string, selection: Record<string, unknown>, label: string) => {
+    const key = JSON.stringify({ slug, ...selection })
+    if (downloadingArtifact === key) return
+    setDownloadingArtifact(key)
     setDetailError(null)
     try {
       const selectionJson = JSON.stringify(selection)
@@ -1824,6 +1831,8 @@ export function AppsPanel({
       }
     } catch (error) {
       setDetailError(readErrorMessage(error, `下载 ${label} 失败`))
+    } finally {
+      setDownloadingArtifact(current => current === key ? null : current)
     }
   }
 
@@ -3630,10 +3639,11 @@ export function AppsPanel({
                   <button
                     type="button"
                     className="oa-btn oa-btn-sm"
+                    disabled={isDownloadingArtifact(detailApp.slug, { storage: true })}
                     onClick={() => void handleDownloadPlatformArtifact(detailApp.slug, { storage: true }, t("apps.allVolumeBackups"))}
                   >
                     <AppIcon name="archive" size={13} />
-                    <span>{t("apps.exportAllVolumes")}</span>
+                    <span>{isDownloadingArtifact(detailApp.slug, { storage: true }) ? '正在下载…' : t("apps.exportAllVolumes")}</span>
                   </button>
                 )}
               </div>
@@ -3687,10 +3697,11 @@ export function AppsPanel({
                                 <button
                                   type="button"
                                   className="oa-btn oa-btn-xs"
+                                  disabled={isDownloadingArtifact(detailApp.slug, { storage: true, mount: m.name })}
                                   onClick={() => void handleDownloadPlatformArtifact(detailApp.slug, { storage: true, mount: m.name }, t("apps.volumeBackup", { name: m.name }))}
                                 >
                                   <AppIcon name="download" size={11} />
-                                  <span>{t("apps.download")}</span>
+                                  <span>{isDownloadingArtifact(detailApp.slug, { storage: true, mount: m.name }) ? '正在下载…' : t("apps.download")}</span>
                                 </button>
                               ) : (
                                 <span className="oa-hint">—</span>
@@ -3896,7 +3907,7 @@ export function AppsPanel({
             <div className="oa-form-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div className="oa-subcard-head" style={{ marginBottom: 0 }}>
                 <span>交付版本与制品归档</span>
-                <span className="oa-hint">{readOnly ? t("apps.readOnlyViewHint") : '可下载历史源码包，也可从历史源码发起更新'}</span>
+                <span className="oa-hint">{readOnly ? t("apps.readOnlyViewHint") : '可下载历史版本制品，或回滚到指定运行版本'}</span>
               </div>
 
               {rollbackTarget && (
@@ -3951,27 +3962,14 @@ export function AppsPanel({
                           {ver.deployed_by && <span className="oa-hint">{t("apps.by")}{ver.deployed_by}</span>}
                         </div>
 
-                        {!currentVersion(ver) && ver.status === 'running' && !readOnly && (
+                        {!currentVersion(ver) && ver.status === 'running' && !readOnly && api.appRollback && (
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                            {(requiresAIUpdate || ver.download_urls?.['delivery.json']) && (
-                              <button type="button" className="oa-btn oa-btn-xs" disabled={detailBusy} onClick={() => {
-                                const local = jobs.find(job => job.slug === detailApp.slug && job.published && job.version === ver.version)
-                                startWizardNew(detailApp, local, true)
-                                setWizardNotice(t("apps.startingUpdateFromVSourceAi", {
-                                  version: ver.version, extra: local ? '' : t("apps.pleaseImportTheSourceOfThat"),
-                                }))
-                              }}>
-                                {t("apps.updateFromThisVersion")}
-                              </button>
-                            )}
-                            {api.appRollback && (
-                              <button type="button" className="oa-btn oa-btn-xs oa-btn-accent-soft" disabled={detailBusy} onClick={() => {
-                                setRollbackTarget(ver)
-                                setRollbackReason('')
-                              }}>
-                                {t("apps.rollbackToThisVersion")}
-                              </button>
-                            )}
+                            <button type="button" className="oa-btn oa-btn-xs oa-btn-accent-soft" disabled={detailBusy} onClick={() => {
+                              setRollbackTarget(ver)
+                              setRollbackReason('')
+                            }}>
+                              {t("apps.rollbackToThisVersion")}
+                            </button>
                           </div>
                         )}
                       </div>
@@ -3983,51 +3981,58 @@ export function AppsPanel({
                           <button
                             type="button"
                             className="oa-btn oa-btn-xs"
+                            disabled={isDownloadingArtifact(detailApp.slug, { version: ver.version, artifact: 'app.tar' })}
                             onClick={() =>
                               void handleDownloadPlatformArtifact(detailApp.slug, { version: ver.version, artifact: 'app.tar' }, `v${ver.version} app.tar`)
                             }
                           >
-                            app.tar{ver.app_tar_size ? ` (${formatFileSize(ver.app_tar_size)})` : ''}
+                            {isDownloadingArtifact(detailApp.slug, { version: ver.version, artifact: 'app.tar' })
+                              ? '正在下载 app.tar…'
+                              : `app.tar${ver.app_tar_size ? ` (${formatFileSize(ver.app_tar_size)})` : ''}`}
                           </button>
                         )}
                         {ver.dockerfile_key && (
                           <button
                             type="button"
                             className="oa-btn oa-btn-xs"
+                            disabled={isDownloadingArtifact(detailApp.slug, { version: ver.version, artifact: 'Dockerfile' })}
                             onClick={() =>
                               void handleDownloadPlatformArtifact(detailApp.slug, { version: ver.version, artifact: 'Dockerfile' }, `v${ver.version} Dockerfile`)
                             }
                           >
-                            Dockerfile
+                            {isDownloadingArtifact(detailApp.slug, { version: ver.version, artifact: 'Dockerfile' }) ? '正在下载…' : 'Dockerfile'}
                           </button>
                         )}
                         {ver.manifest_key && (
                           <button
                             type="button"
                             className="oa-btn oa-btn-xs"
+                            disabled={isDownloadingArtifact(detailApp.slug, { version: ver.version, artifact: 'manifest.json' })}
                             onClick={() =>
                               void handleDownloadPlatformArtifact(detailApp.slug, { version: ver.version, artifact: 'manifest.json' }, `v${ver.version} manifest`)
                             }
                           >
-                            manifest.json
+                            {isDownloadingArtifact(detailApp.slug, { version: ver.version, artifact: 'manifest.json' }) ? '正在下载…' : 'manifest.json'}
                           </button>
                         )}
                         {ver.download_urls?.['delivery.json'] && (
                           <button
                             type="button"
                             className="oa-btn oa-btn-xs"
+                            disabled={isDownloadingArtifact(detailApp.slug, { version: ver.version, artifact: 'delivery.json' })}
                             onClick={() =>
                               void handleDownloadPlatformArtifact(detailApp.slug, { version: ver.version, artifact: 'delivery.json' }, `v${ver.version} delivery.json`)
                             }
                           >
-                            delivery.json
+                            {isDownloadingArtifact(detailApp.slug, { version: ver.version, artifact: 'delivery.json' }) ? '正在下载…' : 'delivery.json'}
                           </button>
                         )}
                         {ver.download_urls?.['confirmed-deployment.json'] && (
                           <button type="button" className="oa-btn oa-btn-xs"
+                            disabled={isDownloadingArtifact(detailApp.slug, { version: ver.version, artifact: 'confirmed-deployment.json' })}
                             onClick={() => void handleDownloadPlatformArtifact(detailApp.slug,
                               { version: ver.version, artifact: 'confirmed-deployment.json' }, t("apps.vConfirmedConfig", { version: ver.version }))}>
-                            {t("apps.confirmedConfig")}
+                            {isDownloadingArtifact(detailApp.slug, { version: ver.version, artifact: 'confirmed-deployment.json' }) ? '正在下载…' : t("apps.confirmedConfig")}
                           </button>
                         )}
                       </div>}
