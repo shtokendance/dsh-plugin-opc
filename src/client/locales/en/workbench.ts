@@ -44,8 +44,8 @@ export const workbench = {
   "workbench.module.mcp.description": "Inspect connected MCP services & tools, test with JSON payloads, or invoke in chat.",
   "workbench.module.mcp.action": "View Services",
   "workbench.module.apps.label": "App Delivery",
-  "workbench.module.apps.tag": "/app-slug",
-  "workbench.module.apps.description": "Import source or ZIP, let AI adapt, deploy to production, and generate app skills.",
+  "workbench.module.apps.tag": "Deploy",
+  "workbench.module.apps.description": "Import source or ZIP, let AI adapt, deploy to production.",
   "workbench.module.apps.action": "Manage Apps",
 
   // Guide Tabs
@@ -65,9 +65,6 @@ export const workbench = {
   "workbench.quickCmd.mcp.label": "MCP",
   "workbench.quickCmd.mcp.shortCode": "Invoke in chat",
   "workbench.quickCmd.mcp.example": "Use the order MCP service to query abnormal purchase orders from yesterday",
-  "workbench.quickCmd.app.label": "App",
-  "workbench.quickCmd.app.shortCode": "/app-<slug>",
-  "workbench.quickCmd.app.example": "/app-supplier-audit List recently submitted supplier audit records",
 
   // Module Guides - Apps
   "workbench.guide.apps.heading": "4-Step App Delivery (AI Adaptation & Deployment)",
@@ -84,12 +81,12 @@ export const workbench = {
   "workbench.guide.apps.step3.title": "Confirm port, env vars & persistent volumes",
   "workbench.guide.apps.step3.desc": "Verify app name, container port, environment variables, and persistent volume mounts before publishing.",
   "workbench.guide.apps.step3.imgCap": "Review runtime configs and volumes before publish",
-  "workbench.guide.apps.step4.badge": "Step 4 · Live & Skill Ready",
+  "workbench.guide.apps.step4.badge": "Step 4 · Build and go live",
   "workbench.guide.apps.step4.title": "Watch build logs & access via domain",
-  "workbench.guide.apps.step4.desc": "Follow live build and startup logs. Once live, open the assigned URL and invoke the generated /app-<slug> skill.",
+  "workbench.guide.apps.step4.desc": "Follow live build and startup logs. Once live, open the assigned URL.",
   "workbench.guide.apps.step4.imgCap": "Access deployed app via assigned domain",
   "workbench.guide.apps.exampleTitle": "Chat Invocation Example",
-  "workbench.guide.apps.exampleCmd": "/app-supplier-audit Query recently submitted supplier audit records",
+  "workbench.guide.apps.exampleCmd": "Open the app to deploy a new version",
   "workbench.guide.apps.tipTitle": "Operations",
   "workbench.guide.apps.tipText": "Upgrades and rollbacks preserve data in persistent volumes; single-volume and full-app backup downloads are supported.",
 

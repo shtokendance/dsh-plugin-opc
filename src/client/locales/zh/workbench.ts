@@ -42,8 +42,8 @@ export const workbench = {
   "workbench.module.mcp.description": "查看已连接的业务服务与工具定义，支持在线 JSON 调试调用与对话执行。",
   "workbench.module.mcp.action": "查看服务",
   "workbench.module.apps.label": "应用交付中心",
-  "workbench.module.apps.tag": "/app-标识",
-  "workbench.module.apps.description": "导入本地源码或 ZIP，AI 自动改造、打包部署上线并生成可调用技能。",
+  "workbench.module.apps.tag": "部署",
+  "workbench.module.apps.description": "导入本地源码或 ZIP，AI 自动改造、打包部署上线。",
   "workbench.module.apps.action": "管理应用",
 
   // Guide Tabs
@@ -63,9 +63,6 @@ export const workbench = {
   "workbench.quickCmd.mcp.label": "MCP",
   "workbench.quickCmd.mcp.shortCode": "直接对话调用",
   "workbench.quickCmd.mcp.example": "用订单查询 MCP 服务查一下昨天的异常采购单",
-  "workbench.quickCmd.app.label": "应用",
-  "workbench.quickCmd.app.shortCode": "/app-<标识>",
-  "workbench.quickCmd.app.example": "/app-supplier-audit 查询最近提交的审厂记录",
 
   // Module Guides - Apps
   "workbench.guide.apps.heading": "应用交付 4 步走（本地应用一键 AI 改造上线）",
@@ -82,12 +79,12 @@ export const workbench = {
   "workbench.guide.apps.step3.title": "确认端口、环境变量与持久化卷",
   "workbench.guide.apps.step3.desc": "打包检查完成后，在部署确认页核对应用名称、容器端口、环境变量及持久化存储卷配置，确认无误后点击「确认配置并发布上线」。",
   "workbench.guide.apps.step3.imgCap": "发布前核对运行配置与持久化卷",
-  "workbench.guide.apps.step4.badge": "第 4 步 · 构建上线与技能就绪",
+  "workbench.guide.apps.step4.badge": "第 4 步 · 构建上线",
   "workbench.guide.apps.step4.title": "查看实时构建日志，通过域名直接访问",
-  "workbench.guide.apps.step4.desc": "提交后可实时跟踪镜像构建与容器启动日志。应用上线并分配企业域名后，即可在浏览器直接访问，同时自动生成 /app-<标识> 技能。",
+  "workbench.guide.apps.step4.desc": "提交后可实时跟踪镜像构建与容器启动日志。应用上线并分配企业域名后，即可在浏览器直接访问。",
   "workbench.guide.apps.step4.imgCap": "部署上线后通过企业域名访问应用",
   "workbench.guide.apps.exampleTitle": "对话调用示例",
-  "workbench.guide.apps.exampleCmd": "/app-supplier-audit 查询最近提交的供应商审厂记录",
+  "workbench.guide.apps.exampleCmd": "在应用中心选择应用并升级新版本",
   "workbench.guide.apps.tipTitle": "运维保障",
   "workbench.guide.apps.tipText": "版本升级与回滚均会保留挂载卷中的业务数据；支持单卷与整应用数据快照备份下载。",
 

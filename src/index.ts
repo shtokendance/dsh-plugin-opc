@@ -16,7 +16,6 @@ import { OpcConfigStore } from './host/opc-config.ts'
 import { registerTools } from './host/tools.ts'
 import { AppDelivery } from './host/app-delivery.ts'
 import { attachAppAgent } from './host/app-agent.ts'
-import { AppSkillProvider, registerAppTools } from './host/app-skills.ts'
 import { mountBenlaiLlmProvider } from './host/llm-provider.ts'
 import { DEFAULT_WORKBENCH_NAME } from './workbench-config.ts'
 
@@ -55,11 +54,9 @@ export function apply(ctx: Context, config: Config): void {
       await ctx.credentials.modifyRecord(credentialKey(name, `app-${id}`), async () => ({ kind: 'grant', payload }))
     },
     async delete(id) { await ctx.credentials.deleteRecord(credentialKey(name, `app-${id}`)) },
-  }, { appDomainRoot: configStore.getPayload().effective_app_domain_root, appDefaultPort: initialConfig.app_default_port, requireSkillDelivery: true })
+  }, { appDomainRoot: configStore.getPayload().effective_app_domain_root, appDefaultPort: initialConfig.app_default_port, requireStructuredDelivery: true })
   ctx.plugin(OpcRemoteService, { core, delivery, configStore })
   ctx.inject(['systemPrompt'], child => attachAppAgent(child, delivery))
-  ctx.effect(() => ctx.skills.registerProvider(control => new AppSkillProvider(delivery, control)))
-  registerAppTools(ctx, delivery)
   // Native slash UI caches catalogs and observes the public composition event,
   // not the Host-only skills/change event. Bridge this plugin's inventory changes
   // through that public notification; do not patch native caches or UI sources.

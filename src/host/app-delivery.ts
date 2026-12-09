@@ -97,10 +97,9 @@ export interface DeliveryJob {
   analysisFailure?: string
   deploymentLogRevision?: string
   failureStage?: 'import' | 'analysis' | 'preparation' | 'deployment' | 'verification'
-  restoredVersion?: boolean
   conversation?: { role: 'user' | 'assistant'; text: string; revision?: number }[]
   discoveryReport?: AppDocument; transformationReport?: AppDocument; preparationChecks?: AppDocument[]
-  diffs?: Record<string, string>; hasOriginalKeys?: string[]; skillMarkdown?: string; dockerfileContent?: string
+  diffs?: Record<string, string>; hasOriginalKeys?: string[]; dockerfileContent?: string
   hashes?: Record<string, string>; version?: number; requestId?: string
   modelSelection?: { provider: string; model: string; reasoningEffort?: string }
   confirmationToken?: string
@@ -149,9 +148,8 @@ type CredentialStore = {
   delete?(id: string): Promise<void>
 }
 function matchesReceipt(log: unknown, hashes?: Record<string, string>) {
-  return !!hashes?.['app.tar'] && !!hashes['skill.zip'] && typeof log === 'string' &&
+  return !!hashes?.['app.tar'] && typeof log === 'string' &&
     log.includes(`[Artifact] app.tar:${hashes['app.tar']}\n`) &&
-    log.includes(`[Artifact] skill.zip:${hashes['skill.zip']}\n`) &&
     (!hashes['delivery.json'] || log.includes(`[Artifact] delivery.json:${hashes['delivery.json']}\n`))
 }
 
@@ -159,7 +157,6 @@ function checkPublishReceipt(job: DeliveryJob, receipt: AppDocument) {
   if (receipt.request_id && receipt.request_id !== job.requestId) throw new Error('发布回执请求号不一致')
   if (receipt.app_url && receipt.app_url !== job.url) throw new Error('平台返回地址与确认地址不同')
   if ((receipt.app_tar_sha256 && receipt.app_tar_sha256 !== job.hashes?.['app.tar']) ||
-      (receipt.skill_zip_sha256 && receipt.skill_zip_sha256 !== job.hashes?.['skill.zip']) ||
       (job.hashes?.['delivery.json'] && receipt.delivery_plan_sha256 !== job.hashes['delivery.json'])) {
     throw new Error('发布回执制品摘要不一致')
   }
@@ -341,7 +338,7 @@ export class AppRequestError extends Error {
 export interface AppDeliveryOptions {
   appDomainRoot?: string
   appDefaultPort?: number
-  requireSkillDelivery?: boolean
+  requireStructuredDelivery?: boolean
 }
 
 export class AppDelivery {
@@ -388,16 +385,6 @@ export class AppDelivery {
     }
     this.core.emit('change')
   }
-  private skillPreferencePath(directory: string, slug: string) {
-    if (!/^[a-z][a-z0-9-]{2,39}$/.test(slug)) throw new Error('无效应用标识')
-    return join(directory, 'skill-preferences', slug)
-  }
-  private async isSkillDisabled(directory: string, slug: string) {
-    return readFile(this.skillPreferencePath(directory, slug), 'utf8').then(value => value === 'disabled', error => {
-      if (error.code === 'ENOENT') return false
-      throw error
-    })
-  }
   private async directories(directory: string) {
     const entries = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return []
@@ -410,7 +397,7 @@ export class AppDelivery {
     for (const parent of await this.directories(directory)) {
       const root = join(parent, id)
       try {
-        const job: DeliveryJob = JSON.parse(await readFile(join(root, 'job.json'), 'utf8'))
+        const { skillMarkdown: _, ...job }: DeliveryJob & { skillMarkdown?: string } = JSON.parse(await readFile(join(root, 'job.json'), 'utf8'))
         job.activityAt ??= await stat(join(root, 'job.json')).then(info => info.mtimeMs, () => job.createdAt)
         return { root, job }
       } catch (error) {
@@ -455,11 +442,11 @@ export class AppDelivery {
     const verDir = join(scopeDir, 'versions', slug, `v${version}`)
     await mkdir(verDir, { recursive: true, mode: 0o700 })
     const hashes: Record<string, string> = {}
-    for (const name of ['app.tar', 'skill.zip', 'app-manifest.json', 'summary.json', 'delivery.json']) {
+    for (const name of ['app.tar', 'app-manifest.json', 'summary.json', 'delivery.json']) {
       try {
         const src = join(bundleDir, name)
         await copyFile(src, join(verDir, name))
-        if (name === 'app.tar' || name === 'skill.zip') {
+        if (name === 'app.tar' || name === 'delivery.json') {
           hashes[name] = hash(await readFile(src))
         }
       } catch {
@@ -511,7 +498,7 @@ export class AppDelivery {
     }
     return true
   }
-  private async demoteOtherJobsForSlug(scopeDir: string, slug: string, activeJobId: string) {
+  private async demoteOtherJobsForSlug(scopeDir: string, slug: string, activeJobId?: string) {
     for (const parent of await this.directories(scopeDir)) {
       const entries = await readdir(parent).catch(() => [] as string[])
       for (const id of entries.filter(e => /^[a-f0-9-]{36}$/.test(e) && e !== activeJobId)) {
@@ -520,7 +507,7 @@ export class AppDelivery {
         const job = opened.job
         if (['verified', 'awaiting_page_verification'].includes(job.status)) {
           job.status = 'ready'
-          job.events.push('同应用已切换至其他生效版本，此历史任务技能已停用')
+          job.events.push('同应用已切换至其他生效版本，此任务已归入历史记录')
         } else {
           if (!this.canRetireInitialAttempt(job) || this.busy.has(id)) continue
           job.events.push('该应用已通过另一项任务部署，本次首次部署已归入历史记录')
@@ -541,7 +528,7 @@ export class AppDelivery {
   async localAnalysisBaseline(slug: string, active: AppDocument, expected: string) {
     const scope = this.scope(expected)
     if (!/^[a-z][a-z0-9-]{2,39}$/.test(slug) || !Number.isSafeInteger(active.version) || active.version < 1 ||
-        !active.app_tar_sha256 || !active.skill_zip_sha256) return undefined
+        !active.app_tar_sha256) return undefined
     const archive = join(scope.directory, 'versions', slug, `v${active.version}`, 'summary.json')
     const meta: AppDocument | undefined = await readFile(archive, 'utf8').then(text => JSON.parse(text)).catch(() => undefined)
     if (typeof meta?.jobId !== 'string') return undefined
@@ -550,7 +537,7 @@ export class AppDelivery {
     const job = record?.job
     if (!record || !job?.published || job.slug !== slug || job.version !== active.version || !job.revision ||
         !/^[a-f0-9]{32}$/.test(job.revision) || job.hashes?.['app.tar'] !== active.app_tar_sha256 ||
-        job.hashes?.['skill.zip'] !== active.skill_zip_sha256) return undefined
+        (active.delivery_plan_sha256 && job.hashes?.['delivery.json'] !== active.delivery_plan_sha256)) return undefined
     const inventory = join(record.root, job.revision, 'approved', 'inventory.json')
     return { inventory: existsSync(inventory) ? inventory : undefined,
       proposal: job.proposal && meta.proposalHash === fingerprint(job.proposal) ? job.proposal : undefined }
@@ -573,9 +560,9 @@ export class AppDelivery {
       const { root, job } = entry
       if (Date.now() - (job.activityAt ?? Date.now()) < DELIVERY_DRAFT_RETENTION_MS ||
           !this.isLocalDraft(job) || job.deploymentProgress || job.sourceSync) return false
-      const keys = ['orig-', 'draft-', 'generated-config-', 'confirm-'].map(prefix => prefix + id)
+      const keys = ['orig-', 'draft-', 'generated-config-', 'confirm-', 'admin-reply-'].map(prefix => prefix + id)
       for (const revision of await readdir(root)) {
-        if (/^[a-f0-9]{32}$/.test(revision)) keys.push(`skill-credentials-${id}-${revision}`)
+        if (/^[a-f0-9]{32}$/.test(revision)) keys.push(`verification-credentials-${id}-${revision}`)
       }
       await rm(root, { recursive: true, force: true })
       await Promise.allSettled(keys.map(key => this.credentials.delete?.(key) ?? this.credentials.write(key, {})))
@@ -635,8 +622,7 @@ export class AppDelivery {
               } else if (remote.status === 'running' && remote.current_version !== job.version && !this.busy.has(id)) {
                 const history = await this.platform('/' + job.slug + '/versions', expected).catch(() => undefined)
                 const attempted = history?.versions?.find((version: AppDocument) => version.version === job.version)
-                if (attempted?.status === 'failed' && attempted.app_tar_sha256 === job.hashes?.['app.tar'] &&
-                    attempted.skill_zip_sha256 === job.hashes?.['skill.zip']) {
+                if (attempted?.status === 'failed' && attempted.app_tar_sha256 === job.hashes?.['app.tar']) {
                   await this.exclusive(id, async () => {
                     job = (await this.open(scope.directory, id)).job
                     if (job.status !== 'building' || job.version !== attempted.version) return
@@ -652,7 +638,6 @@ export class AppDelivery {
       if (this.isIdleLocalDraft(job) && Date.now() - (job.activityAt ?? Date.now()) >= DELIVERY_DRAFT_RETENTION_MS &&
           await this.discardExpiredDraft(scope.directory, id, expected).catch(() => false)) return undefined
       const view = this.public(job, root)
-      if (job.status === 'verified') view.userDisabled = await this.isSkillDisabled(scope.directory, job.slug)
       const sortAt = typeof job.createdAt === 'number'
         ? job.createdAt
         : await stat(join(root, 'job.json')).then(info => info.mtimeMs, () => 0)
@@ -682,7 +667,6 @@ export class AppDelivery {
     const view = this.public(job, root)
     if (await this.hasSuccessfulReplacement(scope.directory, job)) view.superseded = true
     scope.assertCurrent()
-    if (job.status === 'verified') view.userDisabled = await this.isSkillDisabled(scope.directory, job.slug)
     return view
   }
   async getDeploymentFollowup(id: string, expected: string) {
@@ -841,7 +825,7 @@ export class AppDelivery {
     }
   }
   public(job: DeliveryJob, root?: string): AppDocument {
-    const { proposal, skillMarkdown: _sm, dockerfileContent: _df, configDraft, confirmationToken: _token, analysisSessions: _analysisSessions, autoPrepared, ...rest } = job
+    const { proposal, dockerfileContent: _df, configDraft, confirmationToken: _token, analysisSessions: _analysisSessions, autoPrepared, ...rest } = job
     const hasOrigSet = new Set(job.hasOriginalKeys ?? [])
     const generated = new Set(job.generatedConfigKeys ?? [])
     const supplied = new Map(configDraft?.rows.map(row => [row.key, row]))
@@ -870,7 +854,7 @@ export class AppDelivery {
       }
     })
     const artifactFiles = job.hashes && job.revision && /^[a-z0-9]+$/i.test(job.revision)
-      ? Object.fromEntries(['app.tar', 'skill.zip', 'app-manifest.json', 'summary.json', 'delivery.json']
+      ? Object.fromEntries(['app.tar', 'app-manifest.json', 'summary.json', 'delivery.json']
         .filter(name => name in job.hashes! || name === 'summary.json')
         .map(name => [name, root ? join(root, job.revision!, 'bundle', name) : join(job.revision!, 'bundle', name)]))
       : undefined
@@ -936,7 +920,6 @@ export class AppDelivery {
           resources: proposal.contract.resources ?? [],
           storage_mounts: proposal.contract.storage_mounts ?? [],
           verification_credential_fields: verificationCredentialFields(proposal.contract),
-          has_embedded_admin: Boolean(job.skillMarkdown?.includes('<!-- opc-admin-login -->')),
           verification: proposal.contract.verification,
           apis: proposal.contract.apis?.map(({ id, purpose, method, path, auth, effect }: AppDocument) => ({ id, purpose, method, path, auth, effect })),
           pages: proposal.contract.pages?.map(({ purpose, path, actions }: AppDocument) => ({ purpose, path, actions })),
@@ -945,7 +928,7 @@ export class AppDelivery {
     }
   }
   async platform(path: string, expected: string, options: { method?: string; body?: unknown; form?: FormData; query?: Record<string, string>; download?: boolean; stream?: boolean; signal?: AbortSignal } = {}): Promise<any> {
-    if (!/^\/(?:check-slug|resources|dockerfile-templates|publish|deliveries|backups(?:\/[A-Za-z0-9_-]+(?:\/download)?)?|[a-z][a-z0-9-]*(?:\/(?:logs|versions(?:\/[0-9]+\/artifacts\/(?:app\.tar|skill\.zip|Dockerfile|manifest\.json|delivery\.json|confirmed-deployment\.json))?|deliveries(?:\/[a-f0-9-]+\/artifacts\/(?:app\.tar|skill\.zip|delivery\.json))?|database-schema|postgres-resource|metrics|storage(?:\/backups?)?|recheck|verify|rollback|migrate-data|config|config-values|runtime-management|requests\/[A-Za-z0-9_-]+(?:\/(?:assessment|rehearsal|probe|cancel))?))?)?$/.test(path)) throw new Error('不支持的应用操作')
+    if (!/^\/(?:check-slug|resources|dockerfile-templates|publish|deliveries|backups(?:\/[A-Za-z0-9_-]+(?:\/download)?)?|[a-z][a-z0-9-]*(?:\/(?:logs|versions(?:\/[0-9]+\/artifacts\/(?:app\.tar|Dockerfile|manifest\.json|delivery\.json|confirmed-deployment\.json))?|deliveries(?:\/[a-f0-9-]+\/artifacts\/(?:app\.tar|delivery\.json))?|database-schema|postgres-resource|metrics|storage(?:\/backups?)?|recheck|verify|rollback|migrate-data|config|config-values|runtime-management|requests\/[A-Za-z0-9_-]+(?:\/(?:assessment|rehearsal|probe|cancel))?))?)?$/.test(path)) throw new Error('不支持的应用操作')
     const scope = this.scope(expected)
     const token = await this.core.auth.token(); scope.assertCurrent()
     const url = new URL('/integration/v1/apps' + (path === '/' ? '' : path), this.core.auth.http.base)
@@ -960,7 +943,7 @@ export class AppDelivery {
     if (response.ok && options.stream) return response
     if (response.status === 404 && ['/', '/check-slug', '/resources'].includes(path)) throw new AppRequestError(404, '测试服尚未启用企业应用部署接口，需要发布配套 Platform 版本')
     const contentType = response.headers.get('content-type') ?? ''
-    if (response.ok && (options.download || path.endsWith('/skill.zip') || (path.endsWith('/app.tar') && !options.query?.file) || path.endsWith('/storage/backup') || contentType.includes('application/zip') || contentType.includes('application/x-tar') || contentType.includes('application/octet-stream'))) {
+    if (response.ok && (options.download || (path.endsWith('/app.tar') && !options.query?.file) || path.endsWith('/storage/backup') || contentType.includes('application/zip') || contentType.includes('application/x-tar') || contentType.includes('application/octet-stream'))) {
       const chunks: Uint8Array[] = []
       let length = 0
       const reader = response.body?.getReader()
@@ -1088,7 +1071,7 @@ export class AppDelivery {
         }
         const { versions } = await this.platform(`/${input.slug}/versions`, expected)
         const archived = (Array.isArray(versions) ? versions : []).find((version: AppDocument) => version.version === releaseVersion && version.status === 'running')
-        if (!archived || archived.app_tar_sha256 !== previous.hashes['app.tar'] || archived.skill_zip_sha256 !== previous.hashes['skill.zip']) {
+        if (!archived || archived.app_tar_sha256 !== previous.hashes['app.tar'] || (previous.hashes['delivery.json'] && archived.delivery_plan_sha256 !== previous.hashes['delivery.json'])) {
           throw new Error('本机源码对应的制品与服务器归档不一致，请选择本地源码')
         }
         reusedSource = join(previousRecord.root, previous.revision, 'approved/source')
@@ -1195,7 +1178,7 @@ export class AppDelivery {
       job.analysisFailure = validationError
       job.status = validationError ? 'failed' : 'review'
       if (validationError) job.failureStage = 'analysis'
-      if (job.proposal.contract.admin_account && !job.proposal.contract.admin_account.source && !job.skillMarkdown && !this.adminReplies.has(id)) {
+      if (job.proposal.contract.admin_account && !job.proposal.contract.admin_account.source && !this.adminReplies.has(id) && !(await this.credentials.read(`admin-reply-${id}`)).reply) {
         job.proposal.adminAccountPending = true
       }
       job.confirmationToken = undefined
@@ -1203,7 +1186,6 @@ export class AppDelivery {
       job.error = validationError
       job.events.push(validationError ? '交付声明未通过校验，可在原分析会话继续修正' : '已返回改造方案核对阶段')
       await this.save(root, job)
-      this.core.emit('skills-changed')
       return this.public(job, root)
     })
   }
@@ -1411,7 +1393,6 @@ export class AppDelivery {
       this.busy.delete(id)
       throw error
     }
-    this.core.emit('skills-changed')
     void (async () => {
       try {
         await this.analyze!(job, root, trimmedFeedback, analysisSignal, async sessionId => {
@@ -1471,7 +1452,7 @@ export class AppDelivery {
       return ''
     }
     const reply: string = adminReply
-      ? '用户已经在当前对话提供管理员账号和密码。保留上一版 admin_account 认证方案与实际存储位置并重新提交，OPC 会把账密写入应用和技能。'
+      ? '用户已经在当前对话提供管理员账号和密码。保留上一版 admin_account 认证方案与实际存储位置并重新提交，OPC 会按方案配置应用。'
       : text.slice(0, 20_000)
     signal.throwIfAborted()
     const next: DeliveryJob = {
@@ -1605,7 +1586,7 @@ export class AppDelivery {
     const { root, job } = await this.open(scope.directory, id)
     if (!['ready', 'building', 'verifying', 'awaiting_page_verification', 'verified', 'failed'].includes(job.status) ||
         !job.revision || !/^[a-z0-9]+$/i.test(job.revision) ||
-        !['app.tar', 'skill.zip', 'app-manifest.json', 'summary.json', 'delivery.json'].includes(filename)) throw new Error('当前交付文件不可用')
+        !['app.tar', 'app-manifest.json', 'summary.json', 'delivery.json'].includes(filename)) throw new Error('当前交付文件不可用')
     const path = join(root, job.revision, 'bundle', filename)
     const size = (await stat(path)).size
     if (size > 64 * 1024 * 1024) throw new Error('文件超过插件下载上限 64 MiB')
@@ -1620,7 +1601,7 @@ export class AppDelivery {
     const { root, job } = await this.open(scope.directory, id)
     if (!['ready', 'building', 'verifying', 'awaiting_page_verification', 'verified', 'failed'].includes(job.status) ||
         !job.revision || !/^[a-z0-9]+$/i.test(job.revision) ||
-        !['app.tar', 'skill.zip', 'app-manifest.json', 'summary.json', 'delivery.json'].includes(filename)) throw new Error('当前交付文件不可用')
+        !['app.tar', 'app-manifest.json', 'summary.json', 'delivery.json'].includes(filename)) throw new Error('当前交付文件不可用')
     const src = join(root, job.revision, 'bundle', filename)
     const bytes = await readFile(src)
     scope.assertCurrent()
@@ -1641,18 +1622,6 @@ export class AppDelivery {
     } finally {
       await rm(temp, { force: true }).catch(() => {})
     }
-  }
-
-  async skillPreview(id: string, expected: string) {
-    const scope = this.scope(expected)
-    const { root, job } = await this.open(scope.directory, id)
-    if (job.status !== 'ready' || !job.skillMarkdown || !job.hashes?.['skill.zip'] || !job.revision) throw new Error('技能尚未生成')
-    const bytes = await readFile(join(root, job.revision, 'bundle', 'skill.zip'))
-    scope.assertCurrent()
-    const result = await worker({ action: 'extract_skill_contract', root, skill_zip_b64: bytes.toString('base64'),
-      expected_sha256: job.hashes['skill.zip'], slug: job.slug, app_url: job.url }, scope.signal)
-    scope.assertCurrent()
-    return { markdown: result.skill_markdown, contract: result.contract, sha256: result.sha256 }
   }
 
   async handoff(id: string, expected: string) {
@@ -1774,10 +1743,12 @@ export class AppDelivery {
       throw new Error('用户已提交管理员账密，请保留原方案的 admin_account 及对应登录方式')
     }
     if ((job.upgrade || job.published) && account?.mode === 'create') throw new Error('已有部署请使用应用现有账号，改造副本不能替换线上账号')
-    const previousLogin = job.skillMarkdown?.match(/^<!-- opc-admin-login -->\n```json\n([^\r\n]+)\n```$/m)?.[1]
-    const canReusePrevious = previousLogin && !job.failedSnapshot?.verificationError && job.proposal?.contract?.admin_account?.profile === account?.profile &&
-      job.proposal?.contract?.admin_account?.mode === account?.mode
-    const adminAccountPending = Boolean(account && !account.source && !adminReply && !canReusePrevious)
+    const savedReply = account && !job.failedSnapshot?.verificationError
+      ? (await this.credentials.read(`admin-reply-${job.id}`)).reply : undefined
+    const previousReply: AdminReply | undefined = savedReply ? JSON.parse(savedReply) : undefined
+    const reusableReply = previousReply && previousReply.profile === account?.profile && previousReply.mode === account?.mode
+      ? previousReply : undefined
+    const adminAccountPending = Boolean(account && !account.source && !adminReply && !reusableReply)
     const hasQuestions = Boolean(proposal.unresolved.length || proposal.contract.unresolved?.length)
     if (!hasQuestions) {
       const expectedPort = job.port ?? 8080
@@ -1805,9 +1776,8 @@ export class AppDelivery {
       proposal,
       allow_unresolved: allowUnresolved,
       dockerfile_only: options?.dockerfileOnly === true,
-      reuse_source_admin: !job.upgrade && !job.published && !adminReply && !canReusePrevious,
-      admin_reply: adminReply,
-      previous_skill_markdown: canReusePrevious ? job.skillMarkdown : undefined,
+      reuse_source_admin: !job.upgrade && !job.published && !adminReply && !reusableReply,
+      admin_reply: adminReply ?? reusableReply,
       repair: Boolean(job.failedRevision),
       failed_revision: job.failedRevision ?? '',
       failure_feedback: job.failureContext ?? '',
@@ -1918,6 +1888,9 @@ export class AppDelivery {
       if (job.proposal?.config_format === 1) {
         job.proposal = { ...job.proposal, effective_configs: confirmedConfigs ?? await this.previewDeliveryConfig(job, root, expected, signal, true) }
       }
+      const savedReply = job.proposal?.contract?.admin_account && !job.failedSnapshot?.verificationError
+        ? (await this.credentials.read(`admin-reply-${job.id}`)).reply : undefined
+      const adminReply = this.adminReplies.get(job.id) ?? (savedReply ? JSON.parse(savedReply) as AdminReply : undefined)
       const prepared = this.preparedProposals.get(job.id)
       const reusable = !job.sourcePath && prepared && prepared.proposalHash === fingerprint(job.proposal) ? prepared : undefined
       const revision = reusable?.revision ?? randomUUID().replaceAll('-', '')
@@ -1926,8 +1899,7 @@ export class AppDelivery {
         root,
         revision,
         proposal: job.proposal,
-        admin_reply: this.adminReplies.get(job.id),
-        previous_skill_markdown: job.skillMarkdown,
+        admin_reply: adminReply,
         repair: Boolean(job.failedRevision),
         failed_revision: job.failedRevision ?? '',
         failure_feedback: job.failureContext ?? '',
@@ -1961,7 +1933,7 @@ export class AppDelivery {
       job.discoveryReport = result.discovery_report ?? job.discoveryReport
       job.transformationReport = result.transformation_report ?? job.transformationReport
       job.preparationChecks = result.preparation_checks ?? job.preparationChecks
-      job.skillMarkdown = result.skill_markdown || job.skillMarkdown
+      if (adminReply) await this.credentials.write(`admin-reply-${job.id}`, { reply: JSON.stringify(adminReply) })
       this.adminReplies.delete(job.id)
       job.dockerfileContent = result.dockerfile_content || job.dockerfileContent
       job.hasOriginalKeys = result.has_original_keys ?? job.hasOriginalKeys
@@ -1969,8 +1941,8 @@ export class AppDelivery {
       if (result.original_config_values && typeof result.original_config_values === 'object') {
         await this.credentials.write(`orig-${job.id}`, result.original_config_values)
       }
-      if (Object.keys(result.skill_credentials ?? {}).length) {
-        await this.credentials.write(`skill-credentials-${job.id}-${revision}`, result.skill_credentials)
+      if (Object.keys(result.verification_credentials ?? {}).length) {
+        await this.credentials.write(`verification-credentials-${job.id}-${revision}`, result.verification_credentials)
       }
       if (job.proposal?.delivery_format === 1) {
         const generated = await this.generatedConfigValues(job, true)
@@ -2007,7 +1979,6 @@ export class AppDelivery {
       }
       job.version = undefined
       job.published = undefined
-      job.restoredVersion = undefined
       job.requestId = randomUUID().replaceAll('-', '')
       job.deploymentProgress = undefined
       job.confirmationToken = undefined
@@ -2071,7 +2042,7 @@ export class AppDelivery {
     form.append('revision', revision)
     if (job.reservationId) form.append('reservation_id', job.reservationId)
     if (job.retryAppId) form.append('retry_app_id', job.retryAppId)
-    for (const [name, field] of [['app.tar', 'app_tar'], ['skill.zip', 'skill_zip'], ['delivery.json', 'delivery_plan']]) {
+    for (const [name, field] of [['app.tar', 'app_tar'], ['delivery.json', 'delivery_plan']]) {
       const bytes = await readFile(join(root, revision, 'bundle', name))
       if (hash(bytes) !== job.hashes?.[name]) throw new Error('待归档制品摘要发生变化')
       form.append(field, new Blob([new Uint8Array(bytes)]), name)
@@ -2079,7 +2050,7 @@ export class AppDelivery {
     const receipt = await this.platform('/deliveries', contextId, { form })
     if (receipt?.revision?.replaceAll('-', '') !== revision || receipt.slug !== job.slug ||
         receipt.delivery_plan_sha256 !== job.hashes?.['delivery.json'] ||
-        receipt.app_tar_sha256 !== job.hashes?.['app.tar'] || receipt.skill_zip_sha256 !== job.hashes?.['skill.zip']) {
+        receipt.app_tar_sha256 !== job.hashes?.['app.tar']) {
       throw new Error('平台归档回执与本次制品不一致')
     }
     return String(receipt.revision)
@@ -2143,8 +2114,8 @@ export class AppDelivery {
     return values
   }
   private async deploymentConfiguration(job: DeliveryJob, input: AppDocument, expected: string) {
-    if (this.options.requireSkillDelivery && job.proposal?.delivery_format !== 1) {
-      throw new Error('此旧交付稿缺少技能驱动的 AI 方案。请保留源码并由所选 AI 重新准备后再发布')
+    if (this.options.requireStructuredDelivery && job.proposal?.delivery_format !== 1) {
+      throw new Error('此交付稿缺少结构化部署方案。请保留源码并由所选 AI 重新准备后再发布')
     }
     const migrationApproved = job.proposal?.contract?.data_plan?.strategy === 'postgres_copy' && input.migrationApproved === true
     if (job.proposal?.contract?.data_plan?.strategy === 'postgres_copy' && !migrationApproved) throw new Error('请确认本轮数据库迁移和停写窗口')
@@ -2306,15 +2277,13 @@ export class AppDelivery {
       job.resourceIds = ids
       const form = new FormData(), contract = job.proposal.contract
       const folder = join(root, job.revision, 'bundle')
-      for (const name of ['app.tar', 'skill.zip']) {
-        const bytes = await readFile(join(folder, name))
-        if (hash(bytes) !== job.hashes?.[name]) throw new Error('制品摘要不一致，拒绝发布')
-        form.append(name === 'app.tar' ? 'app_tar' : 'skill_zip', new Blob([new Uint8Array(bytes)]), name)
-      }
+      const appTar = await readFile(join(folder, 'app.tar'))
+      if (hash(appTar) !== job.hashes?.['app.tar']) throw new Error('制品摘要不一致，拒绝发布')
+      form.append('app_tar', new Blob([new Uint8Array(appTar)]), 'app.tar')
       if (job.proposal.delivery_format === 1) {
         if (job.archivedRevision?.replaceAll('-', '') !== job.revision) throw new Error('本轮交付尚未归档，请重新准备')
         const capabilities = await this.platform('/resources', expected, { query: { slug: job.slug } })
-        if (capabilities.delivery_format !== 1) throw new Error('当前 Platform 版本不支持技能驱动交付，请升级平台后重新发布')
+        if (capabilities.delivery_format !== 1) throw new Error('当前 Platform 版本不支持结构化应用交付，请升级平台后重新发布')
         if (capabilities.domain_deployment_check !== true) throw new Error('当前 Platform 版本不支持域名部署检查，请升级平台后重新发布')
         if (job.proposal.config_format === 1 && (capabilities.config_format !== 1 || capabilities.visible_config_values !== true)) {
           throw new Error('当前 Platform 版本不支持明文配置确认和版本归档，请先升级平台')
@@ -2346,7 +2315,6 @@ export class AppDelivery {
         runtime_version: contract.runtime.version,
         dockerfile_content: dockerfileContent,
         request_id: requestId,
-        skill_zip_sha256: job.hashes?.['skill.zip'] ?? '',
         version_note: versionNote,
         app_config: JSON.stringify(bindings),
         resource_ids: JSON.stringify(ids),
@@ -2356,7 +2324,6 @@ export class AppDelivery {
       await this.credentials.write(`publish-config-${requestId}`, { rows: JSON.stringify(configs) })
       scope.assertCurrent()
       job.status = 'publishing'; job.deploymentProgress = undefined; job.failureStage = undefined; job.error = undefined; job.checks = undefined; await this.save(root, job)
-      this.core.emit('skills-changed')
       try {
         const result = await this.platform('/publish', expected, { form })
         if (result.app_url !== job.url) throw new Error('平台返回地址与确认地址不同')
@@ -2431,7 +2398,6 @@ export class AppDelivery {
       }
       if (options?.automatic === true && !followsDeploymentAttempt(job.deploymentProgress) && !['building', 'unknown'].includes(job.status)) {
         const view = this.public(job, root)
-        if (job.status === 'verified') view.userDisabled = await this.isSkillDisabled(scope.directory, job.slug)
         return view
       }
       if (!['building', 'unknown', 'awaiting_page_verification', 'verified', 'failed', 'cancelled', 'publishing', 'verifying'].includes(job.status) || !job.hashes || !job.proposal) throw new Error('应用尚未发布')
@@ -2465,15 +2431,13 @@ export class AppDelivery {
       if (remote.status === 'running' && job.version && remote.current_version !== job.version) {
         const history = await this.platform('/' + job.slug + '/versions', expected)
         const attempted = history.versions?.find((version: AppDocument) => version.version === job.version)
-        if (attempted?.status === 'failed' && attempted.app_tar_sha256 === job.hashes['app.tar'] &&
-            attempted.skill_zip_sha256 === job.hashes['skill.zip']) {
+        if (attempted?.status === 'failed' && attempted.app_tar_sha256 === job.hashes['app.tar']) {
           this.recordFailureState(job, attempted.error_message || '本次发布失败，旧版本仍在运行', attempted.build_log?.slice(-8000), job.version)
           await this.save(root, job)
-          this.core.emit('skills-changed')
           return this.public(job, root)
         }
         if (attempted && ['accepted', 'building'].includes(attempted.status) &&
-            attempted.app_tar_sha256 === job.hashes['app.tar'] && attempted.skill_zip_sha256 === job.hashes['skill.zip']) {
+            attempted.app_tar_sha256 === job.hashes['app.tar']) {
           return this.public(job, root)
         }
       }
@@ -2482,10 +2446,9 @@ export class AppDelivery {
         if (job.version && remote.current_version !== job.version) throw new Error('线上版本发生变化，无法验证此交付任务')
         this.recordFailureState(job, remote.error_message || '应用构建或启动失败', remote.build_log?.slice(-8000), job.version)
         await this.save(root, job)
-        this.core.emit('skills-changed')
         return this.public(job, root)
       }
-      if (remote.app_url !== job.url || (job.version && remote.current_version !== job.version)) throw new Error('线上版本或地址不一致，拒绝启用技能')
+      if (remote.app_url !== job.url || (job.version && remote.current_version !== job.version)) throw new Error('线上版本或地址不一致，无法核验应用')
       if (!matchesReceipt(remote.build_log, job.hashes)) throw new Error('服务器制品回执不一致')
       job.status = 'verifying'; job.failureStage = undefined; job.error = undefined; job.checks = undefined; job.pagesVerified = undefined; await this.save(root, job)
       try {
@@ -2497,12 +2460,11 @@ export class AppDelivery {
           const api = contract.apis.find((a: AppDocument) => a.id === test.operation)
           if (!api) throw new Error(`业务验证接口不存在：${test.operation}`)
           if (api.path === healthPath) {
-            if (job.restoredVersion) throw new Error('回滚后必须使用有效的只读业务接口验证')
             continue
           }
           if (api.effect !== 'read') throw new Error('业务验证只能使用只读接口')
           const result = await worker({ action: 'probe', root, contract, operation: test.operation, params: test.params ?? {}, body: test.body, credentials,
-            skill_markdown: job.skillMarkdown }, scope.signal)
+            }, scope.signal)
           if (!probeMatches(result, test.status ?? 200, test.json_contains)) throw new Error(`业务验证失败：${test.operation}`)
           checks.push({ operation: test.operation, status: result.status })
         }
@@ -2542,7 +2504,6 @@ export class AppDelivery {
           job.configFingerprint = latest.config_fingerprint
           job.published = true
           job.superseded = undefined
-          // Verification credentials are transient unless the user opts into local skill use.
           if (options?.rememberCredentials === true && Object.keys(supplied).length) {
             await this.credentials.write(`version-${job.id}-${remote.current_version}`, credentials)
           }
@@ -2554,9 +2515,8 @@ export class AppDelivery {
       } catch (error) {
         this.recordFailureState(job, String(error), remote.build_log?.slice(-8000), remote.current_version ?? job.version, 'verification')
       }
-      await this.save(root, job); this.core.emit('skills-changed')
+      await this.save(root, job)
       const view = this.public(job, root)
-      if (job.status === 'verified') view.userDisabled = await this.isSkillDisabled(scope.directory, job.slug)
       return view
     })
   }
@@ -2640,7 +2600,6 @@ export class AppDelivery {
         this.analyses.delete(job.id)
         onChatReady?.()
         this.core.emit('change')
-        this.core.emit('skills-changed')
       }
     })().catch(() => {})
     return this.public(job, root)
@@ -2722,7 +2681,6 @@ export class AppDelivery {
     job.checks = [{ operation: job.deploymentCheck === 'domain' ? 'deployment_domain' : 'ai_delivery_assessment' }]
     job.superseded = undefined
     await this.save(root, job)
-    if (job.deploymentCheck === 'domain') this.core.emit('skills-changed')
   }
 
   async observeDeployment(job: DeliveryJob, root: string, input: AppDocument, expected: string, signal: AbortSignal) {
@@ -2765,7 +2723,7 @@ export class AppDelivery {
       } : undefined
       if (modern) this.scope(expected).assertCurrent()
       const result = await worker({ action: 'probe', root, contract, operation, params: input.params ?? {}, body: input.body,
-        candidate_probe: candidateProbe, credentials, skill_markdown: job.skillMarkdown }, signal)
+        candidate_probe: candidateProbe, credentials }, signal)
       let content = String(result.content ?? '').slice(0, 4000)
       for (const value of Object.values(credentials)) if (typeof value === 'string' && value) content = content.replaceAll(value, '[REDACTED]')
       return { operation, status: result.status, content_type: result.content_type,
@@ -2860,7 +2818,7 @@ export class AppDelivery {
         query: selection.mount ? { mount: String(selection.mount) } : undefined }
     }
     const { version, artifact } = selection
-    if (!Number.isSafeInteger(version) || version < 1 || !['app.tar', 'skill.zip', 'Dockerfile', 'manifest.json', 'delivery.json', 'confirmed-deployment.json'].includes(artifact)) {
+    if (!Number.isSafeInteger(version) || version < 1 || !['app.tar', 'Dockerfile', 'manifest.json', 'delivery.json', 'confirmed-deployment.json'].includes(artifact)) {
       throw new Error('无效版本文件')
     }
     return { path: `/${slug}/versions/${version}/artifacts/${artifact}`, filename: `${slug}-v${version}-${artifact}` }
@@ -2907,10 +2865,6 @@ export class AppDelivery {
   async recheck(slug: string, expected: string) {
     if (!/^[a-z][a-z0-9-]{2,39}$/.test(slug)) throw new Error('无效应用标识')
     return this.platform(`/${slug}/recheck`, expected, { method: 'POST', body: {} })
-  }
-  async syncSkill(slug: string, expected: string) {
-    if (!/^[a-z][a-z0-9-]{2,39}$/.test(slug)) throw new Error('无效应用标识')
-    return this.platform(`/${slug}/sync-skill`, expected, { method: 'POST', body: {} })
   }
   async runtimeManagement(slug: string, expected: string, command?: AppDocument) {
     if (!/^[a-z][a-z0-9-]{2,39}$/.test(slug)) throw new Error('无效应用标识')
@@ -2974,12 +2928,11 @@ export class AppDelivery {
           opened.job.error = undefined
           opened.job.configFingerprint = undefined
           opened.job.pagesVerified = undefined
-          opened.job.events.push('运行配置已更新，需重新验证业务后启用技能')
+          opened.job.events.push('运行配置已更新，需重新核验应用')
           await this.save(opened.root, opened.job)
         }
       }
     }
-    this.core.emit('skills-changed')
     return result
   }
   async createVolumeBackup(slug: string, expected: string) {
@@ -3062,262 +3015,45 @@ export class AppDelivery {
       body: { target_version: targetVersion, reason: reason || `回退至版本 v${targetVersion}` },
     })
     try {
-      return await this.syncRolledBackSkill(slug, targetVersion, expected, rbResult, scope)
+      const current = await this.platform(`/${slug}`, expected, { signal: scope.signal })
+      const version = rbResult.version
+      if (current.status !== 'running' || current.current_version !== targetVersion ||
+          (rbResult.app_url && current.app_url !== rbResult.app_url) ||
+          (rbResult.config_fingerprint && current.config_fingerprint !== rbResult.config_fingerprint) ||
+          (version?.app_tar_sha256 && !matchesReceipt(current.build_log, {
+            'app.tar': version.app_tar_sha256, 'delivery.json': version.delivery_plan_sha256,
+          }))) {
+        throw new Error('回退后线上版本、配置或制品回执不一致')
+      }
+
+      const jobs = await this.localJobIds(scope.directory)
+      let activeJobId: string | undefined
+      for (const id of jobs) {
+        const opened = await this.open(scope.directory, id).catch(() => undefined)
+        const job = opened?.job
+        if (!opened || !job?.published || job.slug !== slug || job.version !== targetVersion ||
+            !version?.app_tar_sha256 || job.hashes?.['app.tar'] !== version.app_tar_sha256 ||
+            (version.delivery_plan_sha256 && job.hashes?.['delivery.json'] !== version.delivery_plan_sha256)) continue
+        scope.assertCurrent()
+        job.status = 'verified'
+        job.superseded = undefined
+        job.error = undefined
+        job.failureStage = undefined
+        job.configFingerprint = current.config_fingerprint
+        job.events.push(`已核对回退后的生效版本 v${targetVersion}`)
+        await this.save(opened.root, job)
+        activeJobId = id
+        break
+      }
+      scope.assertCurrent()
+      await this.demoteOtherJobsForSlug(scope.directory, slug, activeJobId)
+      return { ...rbResult, active_version: targetVersion, job_id: activeJobId,
+        verification: { status: 'verified-rolled-back' }, rollback_notice: ROLLBACK_NOTICE }
     } catch (error) {
       scope.assertCurrent()
-      return { ...rbResult, active_version: targetVersion, local_skill_synced: false, local_skill_verified: false,
-        skill_enabled: false, verification: { status: 'probe-warning', detail: `应用已回退，技能未同步或未验证：${String(error)}` },
+      return { ...rbResult, verification: { status: 'probe-warning', detail: `平台已执行回退，线上状态复核未完成：${String(error)}` },
         rollback_notice: ROLLBACK_NOTICE }
     }
-  }
-  private async syncRolledBackSkill(slug: string, targetVersion: number, expected: string, rbResult: AppDocument, scope: ReturnType<AppDelivery['scope']>) {
-    const current = await this.platform(`/${slug}`, expected)
-    if (current.status !== 'running' || current.current_version !== targetVersion) {
-      throw new Error('回滚后线上版本状态不一致')
-    }
-    if (rbResult.config_fingerprint && current.config_fingerprint && rbResult.config_fingerprint !== current.config_fingerprint) {
-      throw new Error('回滚后运行配置指纹不一致')
-    }
-    const verInfo = rbResult.version ?? {}
-    let expectedSkillSha = String(rbResult.skill_zip_sha256 || verInfo.skill_zip_sha256 || '').trim()
-    let expectedAppTarSha = String(verInfo.app_tar_sha256 || '').trim()
-    const localMeta = await readFile(join(scope.directory, 'versions', slug, `v${targetVersion}`, 'summary.json'), 'utf8')
-      .then(s => JSON.parse(s)).catch(() => undefined)
-
-    let skillZipBytes: Buffer | undefined
-    try {
-      const dl = await this.platform(`/${slug}/versions/${targetVersion}/artifacts/skill.zip`, expected)
-      if (dl?.bytes && Buffer.isBuffer(dl.bytes) && dl.bytes.length > 0) {
-        skillZipBytes = dl.bytes
-      } else if (typeof dl?.skill_zip_b64 === 'string' && dl.skill_zip_b64.length > 0) {
-        skillZipBytes = Buffer.from(dl.skill_zip_b64, 'base64')
-      }
-    } catch (error) {
-      if (!(error instanceof AppRequestError) || error.status !== 404) throw error
-      /* Platform confirmed the artifact is missing; use the local archive if it matches. */
-      const verDir = join(scope.directory, 'versions', slug, `v${targetVersion}`)
-      const localFallback = join(verDir, 'skill.zip')
-      if (existsSync(localFallback)) {
-        skillZipBytes = await readFile(localFallback).catch(() => undefined)
-      }
-      if (localMeta) {
-        if (!expectedSkillSha && localMeta?.hashes?.['skill.zip']) expectedSkillSha = String(localMeta.hashes['skill.zip'])
-        if (!expectedAppTarSha && localMeta?.hashes?.['app.tar']) expectedAppTarSha = String(localMeta.hashes['app.tar'])
-      }
-    }
-    if (skillZipBytes) {
-      if (!expectedSkillSha || hash(skillZipBytes) !== expectedSkillSha) {
-        throw new Error('回滚技能包摘要不一致，拒绝启用')
-      }
-      const verDir = join(scope.directory, 'versions', slug, `v${targetVersion}`)
-      await mkdir(verDir, { recursive: true, mode: 0o700 })
-      await writeFile(join(verDir, 'skill.zip'), skillZipBytes, { mode: 0o600 }).catch(() => {})
-    }
-
-    const matchingJobs: { root: string; job: DeliveryJob }[] = []
-    for (const parent of await this.directories(scope.directory)) {
-      const entries = await readdir(parent).catch(() => [] as string[])
-      for (const id of entries.filter(e => /^[a-f0-9-]{36}$/.test(e))) {
-        const opened = await this.open(scope.directory, id).catch(() => undefined)
-        if (opened && opened.job.slug === slug) {
-          matchingJobs.push(opened)
-        }
-      }
-    }
-
-    // Only a task with matching version and artifacts can supply credentials for this version.
-    let primary = matchingJobs.find(({ job }) => job.published && job.version === targetVersion &&
-      job.hashes?.['app.tar'] === expectedAppTarSha && job.hashes?.['skill.zip'] === expectedSkillSha)
-    if (!primary && skillZipBytes) {
-      const newId = randomUUID()
-      const newRoot = join(scope.directory, newId)
-      const newJob: DeliveryJob = {
-        id: newId,
-        name: current.name || slug,
-        slug,
-        url: current.app_url || verInfo.app_url || '',
-        session: 'rollback',
-        status: 'building',
-        published: true,
-        version: targetVersion,
-        requestId: typeof localMeta?.requestId === 'string' && /^[a-f0-9]+$/.test(localMeta.requestId) &&
-          localMeta.hashes?.['app.tar'] === expectedAppTarSha && localMeta.hashes?.['skill.zip'] === expectedSkillSha ? localMeta.requestId : undefined,
-        port: current.container_port ?? verInfo.container_port,
-        createdAt: Date.now(),
-        events: [`从平台同步回退版本 v${targetVersion}`],
-        proposal: { summary: `回退至版本 v${targetVersion}`, unresolved: [], changes: [], contract: {} },
-      }
-      await this.save(newRoot, newJob)
-      primary = { root: newRoot, job: newJob }
-      matchingJobs.push(primary)
-    }
-
-    let localSkillSynced = false
-    let localSkillVerified = false
-    let verification: AppDocument | undefined
-    for (const opened of matchingJobs) {
-      if (opened !== primary) {
-        if (['verified', 'awaiting_page_verification'].includes(opened.job.status)) {
-          opened.job.status = 'ready'
-          opened.job.superseded = true
-          opened.job.events.push(`应用已回退至 v${targetVersion}，旧任务技能已停用`)
-          await this.save(opened.root, opened.job)
-        } else if (opened.job.published && !opened.job.superseded) {
-          opened.job.superseded = true
-          await this.save(opened.root, opened.job)
-        }
-        continue
-      }
-      opened.job.version = targetVersion
-      opened.job.published = true
-      opened.job.restoredVersion = true
-      opened.job.superseded = undefined
-      opened.job.pagesVerified = undefined
-        opened.job.checks = undefined
-      opened.job.configFingerprint = current.config_fingerprint ?? rbResult.config_fingerprint
-      if (expectedAppTarSha && expectedSkillSha) {
-        opened.job.hashes = {
-          ...(opened.job.hashes ?? {}),
-          'app.tar': expectedAppTarSha,
-          'skill.zip': expectedSkillSha,
-        }
-      }
-      if (skillZipBytes && opened.job.proposal) {
-        const extracted = await worker({
-          action: 'extract_skill_contract',
-          root: opened.root,
-          skill_zip_b64: skillZipBytes.toString('base64'),
-          expected_sha256: expectedSkillSha,
-          slug,
-          app_url: opened.job.url || current.app_url || '',
-        }, scope.signal)
-        opened.job.proposal.contract = extracted.contract
-        if (extracted.skill_markdown) {
-          opened.job.skillMarkdown = extracted.skill_markdown
-        }
-        opened.job.hashes = {
-          ...(opened.job.hashes ?? {}),
-          'app.tar': expectedAppTarSha || opened.job.hashes?.['app.tar'] || '',
-          'skill.zip': extracted.sha256,
-        }
-        localSkillSynced = true
-      }
-
-      if (localSkillSynced && opened.job.proposal?.contract && matchesReceipt(current.build_log, opened.job.hashes)) {
-        try {
-          const contract = opened.job.proposal.contract
-          await worker({ action: 'validate_verification_contract', root: opened.root, contract }, scope.signal)
-          const archivedJobId = localMeta?.hashes?.['skill.zip'] === expectedSkillSha && localMeta?.hashes?.['app.tar'] === expectedAppTarSha
-            && typeof localMeta.jobId === 'string' && /^[a-f0-9-]{36}$/.test(localMeta.jobId) ? localMeta.jobId : undefined
-          if (archivedJobId && archivedJobId !== opened.job.id) {
-            const saved = await this.credentials.read(`version-${archivedJobId}-${targetVersion}`)
-            if (Object.keys(saved).length) await this.credentials.write(`version-${opened.job.id}-${targetVersion}`, saved)
-          }
-          const credentials = await this.readVersionCredentials(opened.job, expected, current.app_config)
-          const checks: AppDocument[] = []
-          for (const test of contract.verification?.cases ?? []) {
-            const api = (contract.apis ?? []).find((a: AppDocument) => a.id === test.operation)
-            if (!api || api.path === contract.health?.path || api.effect !== 'read') {
-              throw new Error('回滚后必须使用有效的只读业务接口验证')
-            }
-            const res = await worker({ action: 'probe', root: opened.root, contract, operation: test.operation, params: test.params ?? {}, body: test.body, credentials,
-              skill_markdown: opened.job.skillMarkdown }, scope.signal)
-            if (!probeMatches(res, test.status ?? 200, test.json_contains)) {
-              throw new Error(`回滚后业务验证失败：${test.operation}`)
-            }
-            checks.push({ operation: test.operation, status: res.status })
-          }
-          const latest = await this.platform(`/${slug}`, expected)
-          if (latest.status !== 'running' || latest.current_version !== targetVersion || latest.app_url !== opened.job.url ||
-              latest.config_fingerprint !== current.config_fingerprint || !matchesReceipt(latest.build_log, opened.job.hashes)) {
-            throw new Error('回滚验证期间线上版本或配置发生变化')
-          }
-          if (checks.length > 0) {
-            opened.job.checks = checks
-            opened.job.failureStage = undefined
-            opened.job.error = undefined
-            opened.job.status = 'verified'
-            opened.job.events.push(`已回退至 v${targetVersion}，历史技能与业务探针验证通过`)
-            localSkillVerified = true
-            verification = { status: 'verified-rolled-back' }
-          } else if (Array.isArray(contract.pages) && contract.pages.length > 0 &&
-              !(contract.apis ?? []).some((a: AppDocument) => a.path !== contract.health?.path)) {
-            opened.job.status = 'awaiting_page_verification'
-            opened.job.failureStage = undefined
-            opened.job.error = undefined
-            verification = { status: 'awaiting_page_verification', detail: '请打开页面完成人工验收' }
-            opened.job.events.push(`已回退至 v${targetVersion}，请打开页面完成人工验收后启用技能`)
-          } else {
-            throw new Error('缺少只读业务验证，应用技能尚未启用')
-          }
-        } catch (error) {
-          this.recordFailureState(opened.job, String(error), undefined, targetVersion, 'verification')
-          verification = { status: 'probe-warning', detail: opened.job.error }
-          opened.job.events.push(`已回退至 v${targetVersion}，请重新验证业务后启用技能`)
-        }
-      } else {
-        this.recordFailureState(opened.job, '回滚完成，技能包或线上制品回执尚未核实', undefined, targetVersion, 'verification')
-        verification = { status: 'probe-warning', detail: opened.job.error }
-      }
-      scope.assertCurrent()
-      await this.save(opened.root, opened.job)
-    }
-    this.core.emit('skills-changed')
-    return {
-      ...rbResult,
-      active_version: targetVersion,
-      local_skill_synced: localSkillSynced,
-      local_skill_verified: localSkillVerified,
-      skill_enabled: localSkillVerified && !(await this.isSkillDisabled(scope.directory, slug)),
-      verification,
-      job_id: primary?.job.id,
-      rollback_notice: ROLLBACK_NOTICE,
-    }
-  }
-  async setSkillEnabled(id: string, enabled: boolean, expected: string) {
-    const scope = this.scope(expected)
-    await this.exclusive(id, async () => {
-      const { job } = await this.open(scope.directory, id)
-      if (job.status !== 'verified') throw new Error('应用尚未通过业务验证')
-      if (enabled) await this.verifiedJob(id, expected, true)
-      const path = this.skillPreferencePath(scope.directory, job.slug)
-      await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-      const temp = join(dirname(path), randomUUID())
-      try {
-        await writeFile(temp, enabled ? 'enabled' : 'disabled', { mode: 0o600 })
-        scope.assertCurrent()
-        await renameWithRetry(temp, path)
-      } finally {
-        await rm(temp, { force: true })
-      }
-      this.core.emit('skills-changed')
-      this.core.emit('change')
-    })
-  }
-  async verifiedJob(id: string, expected: string, allowDisabled = false) {
-    const scope = this.scope(expected)
-    const { root, job } = await this.open(scope.directory, id)
-    if (job.status !== 'verified' || !job.proposal || !job.checks?.length) throw new Error('应用尚未通过业务验证')
-    await worker({ action: 'validate_credential_references', root, contract: job.proposal.contract }, scope.signal)
-    const remote = await this.platform('/' + job.slug, expected)
-    scope.assertCurrent()
-    if (remote.status !== 'running' || remote.app_url !== job.url || remote.current_version !== job.version) throw new Error('应用线上版本发生变化，请重新验证')
-    if (!matchesReceipt(remote.build_log, job.hashes)) throw new Error('线上制品版本发生变化')
-    if (job.configFingerprint !== remote.config_fingerprint) throw new Error('应用配置已变化，请重新验证业务')
-    if (!allowDisabled && await this.isSkillDisabled(scope.directory, job.slug)) throw new Error('应用技能已停用')
-    return { job, root, signal: scope.signal, runtimeConfigs: remote.app_config as AppDocument[] | undefined }
-  }
-  async readSkillReference(id: string, expected: string, name: string, start: number, signal: AbortSignal) {
-    const scope = this.scope(expected)
-    const { job, root } = await this.verifiedJob(id, expected)
-    const digest = job.hashes?.['skill.zip']
-    if (!digest) throw new Error('当前技能没有已验证的技能包')
-    const versionRoot = join(scope.directory, 'versions', job.slug, `v${job.version}`)
-    const cachedVersion = existsSync(join(versionRoot, 'skill.zip'))
-    if (!cachedVersion && !job.revision) throw new Error('当前技能没有可读取的技能包')
-    return worker({ action: 'read_skill_reference', root: cachedVersion ? versionRoot : root,
-      revision: cachedVersion ? undefined : job.revision, name, start, expected_sha256: digest },
-    AbortSignal.any([scope.signal, signal]))
   }
   private async readVersionCredentials(job: DeliveryJob, expected: string, runtimeConfigs?: AppDocument[], operation?: string, signal?: AbortSignal) {
     if (!job.version && !job.requestId) return {}
@@ -3347,8 +3083,8 @@ export class AppDelivery {
       configured[row.key] = value
     }
     const version = job.version ? await this.credentials.read(`version-${job.id}-${job.version}`) : {}
-    const source = job.proposal?.delivery_format === 1 && job.revision
-      ? await this.credentials.read(`skill-credentials-${job.id}-${job.revision}`)
+    const source = job.revision
+      ? await this.credentials.read(`verification-credentials-${job.id}-${job.revision}`)
       : {}
     const legacy = job.confirmationToken ? {} : await this.credentials.read(job.id)
     const current = job.proposal?.delivery_format === 1
@@ -3356,25 +3092,7 @@ export class AppDelivery {
       : { ...legacy, ...source, ...configured, ...version }
     return operation ? Object.fromEntries(Object.entries(current).filter(([key]) => authKeys.has(key))) : current
   }
-  async invoke(id: string, operation: string, params: AppDocument, body: unknown, expected: string, approve: (reason: string) => Promise<boolean>, turn?: AbortSignal) {
-    const { job, root, signal, runtimeConfigs } = await this.verifiedJob(id, expected)
-    const api = job.proposal!.contract.apis.find((a: AppDocument) => a.id === operation)
-    if (!api) throw new Error('未找到应用操作')
-    let approved = false
-    if (api.effect !== 'read') {
-      approved = await approve(`${job.name}：${api.purpose}\n${api.method} ${api.path}\n${JSON.stringify({ params, body })}`)
-      if (!approved) throw new Error('操作未获批准')
-      const current = await this.verifiedJob(id, expected)
-      if (current.job.revision !== job.revision) throw new Error('审批期间应用版本发生变化')
-    }
-    const invocationSignal = turn ? AbortSignal.any([signal, turn]) : signal
-    invocationSignal.throwIfAborted()
-    return worker({ action: 'probe', root, contract: job.proposal!.contract, operation, params, body, approved, strict_auth: job.proposal?.delivery_format === 1,
-      credentials: await this.readVersionCredentials(job, expected, runtimeConfigs, operation, invocationSignal), skill_markdown: job.skillMarkdown }, invocationSignal).catch(error => {
-      if (approved) throw new Error('操作结果未知，请先查询实际结果再决定下一步', { cause: error })
-      throw error
-    })
-  }
+
 }
 
 function readStorageBindings(input: unknown): Record<string, string> {

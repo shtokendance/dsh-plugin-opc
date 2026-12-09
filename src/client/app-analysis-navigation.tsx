@@ -4,12 +4,14 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import { followsDeploymentAttempt } from '../deployment-attempt.ts'
-import { isDeliveryConversationId } from '../delivery-conversation.ts'
+import { isDeliveryConversationId, OPC_MAIN_PANEL_SESSION_ID } from '../delivery-conversation.ts'
 import type { AppDeliveryJob, AuthState, OpcApi } from './api.ts'
 import { workbenchKind } from './Workbench.tsx'
 
+export type NavigateToAnalysis = (job: AppDeliveryJob, onError?: () => void) => void
+
 export interface PrepareAnalysisNavigation {
-  (origin: string, contextId: string, isActive: () => boolean): (job: AppDeliveryJob) => void
+  (origin: string, contextId: string, isActive: () => boolean): NavigateToAnalysis
   takeRequestedJob(sessionId: string, contextId: string): { job: string; snapshot?: AppDeliveryJob } | undefined
   dismissAutomaticNavigation(sessionId: string): void
 }
@@ -110,12 +112,16 @@ export function registerAnalysisNavigation(ctx: Context, api: OpcApi): PrepareAn
   }, OpenAnalysisSidebar)))
 
   const prepare = (origin: string, contextId: string, isActive: () => boolean) => {
-    dismissAutomaticNavigation(origin)
+    const sourceSession = origin === OPC_MAIN_PANEL_SESSION_ID ? currentSession() : origin
+    dismissAutomaticNavigation(sourceSession ?? origin)
     const started = ++attempt
-    const canNavigate = () => attempt === started && isActive() && currentSession() === origin
-    return (job: AppDeliveryJob) => {
+    const canNavigate = () => attempt === started && isActive() && currentSession() === sourceSession
+    return (job: AppDeliveryJob, onError?: () => void) => {
       const workspace = ctx.get('uiWorkspace')
-      if (!workspace || !sidebar || !canNavigate()) return
+      if (!workspace || !sidebar || !canNavigate()) {
+        onError?.()
+        return
+      }
       void (async () => {
         let current = job
         while (canNavigate()) {
@@ -124,7 +130,10 @@ export function registerAnalysisNavigation(ctx: Context, api: OpcApi): PrepareAn
             if (target !== origin) {
               pending = { session: target, context: contextId, job: job.id }
               try { workspace.openSession(target as Parameters<typeof workspace.openSession>[0]) }
-              catch { pending = undefined }
+              catch {
+                pending = undefined
+                onError?.()
+              }
             }
             return
           }
@@ -133,9 +142,7 @@ export function registerAnalysisNavigation(ctx: Context, api: OpcApi): PrepareAn
           if (!canNavigate()) return
           current = JSON.parse(await api.appJob(job.id, contextId)) as AppDeliveryJob
         }
-      })().catch(() => {
-        // The task remains accessible from the applications list if navigation fails.
-      })
+      })().catch(() => { onError?.() })
     }
   }
   return Object.assign(prepare, {

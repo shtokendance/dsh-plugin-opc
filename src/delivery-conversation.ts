@@ -1,3 +1,5 @@
+export const OPC_MAIN_PANEL_SESSION_ID = 'opc-main-panel'
+
 export const DELIVERY_SESSION_IDLE_MS = 3_600_000
 export const DELIVERY_DRAFT_RETENTION_MS = 7 * 24 * DELIVERY_SESSION_IDLE_MS
 

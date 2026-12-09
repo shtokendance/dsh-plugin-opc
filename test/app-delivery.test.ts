@@ -9,7 +9,7 @@ import { EventEmitter } from 'node:events'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
-import { unzipSync, zipSync, strToU8 } from 'fflate'
+import { zipSync, strToU8 } from 'fflate'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import SessionStore, { type Session, type SessionId } from '@deepseek-ai/dsh-session'
@@ -17,7 +17,6 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SessionTitleService from '@deepseek-ai/dsh-session-title'
 import { AppDelivery, AppRequestError, fingerprint, worker, type AppDocument } from '../src/host/app-delivery.ts'
 import { attachAppAgent } from '../src/host/app-agent.ts'
-import { AppSkillProvider } from '../src/host/app-skills.ts'
 import { ContextStore, identityHash } from '../src/host/context.ts'
 import type { OpcCore } from '../src/host/core.ts'
 
@@ -52,22 +51,18 @@ test('large proposals resume from saved parts, preserve content and generate dep
       readiness: { outcome: 'ready', reason: 'fixture' }, contract: { ...contract, storage_mounts: [] },
     }), true)
     await stage('file.docker', 1, changes[0].content, true)
-    await stage('skill_markdown', 1, '# 查询记录\n\n[操作说明](references/opc-guide.md)\n', true)
     await call('stage_proposal', { section: 'contract.apis', part: 1, items: [], last: false })
     await call('stage_proposal', { section: 'contract.apis', part: 2, items: contract.apis, last: true })
     await assert.rejects(stage('contract.apis', 1, '[]', false), /同一种分段格式/)
-    const first = '参考说明\n'.repeat(300)
-    await stage('reference.guide', 1, first, false)
-    await stage('reference.guide', 1, first, false)
-    await assert.rejects(stage('reference.guide', 3, '丢失一段', true), /第 2 段/)
-    await assert.rejects(stage('reference.guide', 1, '不同正文', false), /replace/)
+    const partial = await stage('contract.configuration_review', 1, '{"summary":"incomplete', false)
+    assert.equal(partial.draft_id, header.draft_id)
+    await stage('contract.configuration_review', 1, '{"summary":"incomplete', false)
+    await assert.rejects(stage('contract.configuration_review', 3, '"}', true), /第 2 段/)
+    await assert.rejects(stage('contract.configuration_review', 1, 'different', false), /replace/)
     const status = await call('proposal_draft_status')
-    assert.equal(status.draft_id, header.draft_id)
-    assert.equal(status.sections.find((s: AppDocument) => s.section === 'reference.guide').next_part, 2)
-    await assert.rejects(call('assemble_proposal', { draft_id: header.draft_id }), /reference\.guide/)
-    const referenceChunk = '更多参考说明\n'.repeat(560)
-    for (let part = 2; part <= 13; part++) await stage('reference.guide', part, referenceChunk, false)
-    const next = await stage('reference.guide', 14, '完成。\n', true)
+    assert.equal(status.sections.find((s: AppDocument) => s.section === 'contract.configuration_review').next_part, 2)
+    await assert.rejects(call('assemble_proposal', { draft_id: header.draft_id }), /contract\.configuration_review/)
+    await call('clear_proposal_section', { section: 'contract.configuration_review' })
     const pattern = 'A'.repeat(10_000)
     const section = 'contract.configuration_review'
     for (let index = 0; index < 108; index++) {
@@ -79,7 +74,6 @@ test('large proposals resume from saved parts, preserve content and generate dep
     await assert.rejects(stage('contract.__proto__', 1, '{}', true), /分段字段/)
     await assert.rejects(stage('summary', 1, '超'.repeat(5000), true), /单段/)
     const assembled = await call('assemble_current_proposal')
-    assert.equal(next.draft_id, header.draft_id)
     assert.equal(assembled.contract.configuration_review.summary.length, 1_080_000)
     assert.deepEqual(assembled.contract.apis, contract.apis)
     assert.equal(assembled.changes[0].content, changes[0].content)
@@ -88,20 +82,7 @@ test('large proposals resume from saved parts, preserve content and generate dep
     const plan = await readFile(join(bundle, 'delivery.json'))
     assert.ok(plan.byteLength > 1_048_576 && plan.byteLength < 2_097_152)
     assert.equal(JSON.parse(plan.toString()).contract.configuration_review.summary, pattern.repeat(108))
-    const zip = unzipSync(await readFile(join(bundle, 'skill.zip')))
-    const fullReference = first + referenceChunk.repeat(12) + '完成。\n'
-    assert.ok(Buffer.byteLength(fullReference) > 128_000)
-    assert.equal(Buffer.from(zip['references/opc-guide.md']).toString(), fullReference)
-    assert.match(result.skill_markdown, /references\/opc-guide\.md/)
-    const reference = await worker({ action: 'read_skill_reference', root, revision: 'large', name: 'guide', start: 1,
-      expected_sha256: result.summary.files['skill.zip'] })
-    assert.equal(reference.text, fullReference.slice(0, 4000))
-    assert.equal(reference.next_start, 4001)
-    const nextPage = await worker({ action: 'read_skill_reference', root, revision: 'large', name: 'guide', start: reference.next_start,
-      expected_sha256: result.summary.files['skill.zip'] })
-    assert.equal(nextPage.text, fullReference.slice(4000, 8000))
-    await assert.rejects(worker({ action: 'read_skill_reference', root, revision: 'large', name: '../guide',
-      expected_sha256: result.summary.files['skill.zip'] }), /参考文件名称/)
+    assert.deepEqual(Object.keys(result.summary.files).sort(), ['app-manifest.json', 'app.tar', 'delivery.json'])
     assembled.contract.configuration_review.summary = pattern.repeat(220)
     await assert.rejects(worker({ action: 'bundle', root, revision: 'oversized', proposal: { ...assembled, delivery_format: 1 }, dockerfile_only: true }),
       /delivery\.json.*2 MiB/)
@@ -297,7 +278,6 @@ test('deployment agent scopes instructions and tools by mode and reads confirmed
           await draft.execute({ action: 'save', section: 'proposal', part: 1,
             content: JSON.stringify({ ...valid, contract, changes: [] }), last: true })
           await assert.rejects(submitDraft.execute({}), /contract\.apis.*contract\.pages/)
-          await draft.execute({ action: 'save', section: 'skill_markdown', part: 1, content: '# 测试技能\n', last: true })
           await draft.execute({ action: 'save', section: 'contract.apis', part: 1, items: apis, last: true })
           await draft.execute({ action: 'save', section: 'contract.pages', part: 1, items: pages, last: true })
           await submitDraft.execute({})
@@ -318,28 +298,28 @@ test('deployment agent scopes instructions and tools by mode and reads confirmed
       contract: { ...proposal(url).contract, verification: { targets: [] },
         data_plan: { strategy: 'initialize', summary: '测试', recovery: '测试恢复' } } }
     delivery.submit = async (job, _root, candidate) => {
-      if (candidate.skill_markdown.startsWith('broken')) throw new Error('技能正文换行无效')
-      if (candidate.skill_markdown === 'new-error') throw new Error('仍缺少配置值')
+      if (candidate.summary.startsWith('broken')) throw new Error('部署说明无效')
+      if (candidate.summary === 'new-error') throw new Error('仍缺少配置值')
       job.proposal = candidate
       job.status = 'review'
     }
     await delivery.analyze!(repairJob, home, '', new AbortController().signal, async () => {
       const submit = tools.get('opc_delivery_submit')
       for (const markdown of ['broken 1', 'broken 2']) {
-        await assert.rejects(submit.execute({ ...repairPlan, skill_markdown: markdown }), /正文换行/)
+        await assert.rejects(submit.execute({ ...repairPlan, summary: markdown }), /部署说明/)
       }
-      await assert.rejects(submit.execute({ ...repairPlan, skill_markdown: 'new-error' }), /缺少配置值/)
-      await submit.execute({ ...repairPlan, skill_markdown: 'complete' })
-      assert.equal(repairJob.proposal?.skill_markdown, 'complete')
+      await assert.rejects(submit.execute({ ...repairPlan, summary: 'new-error' }), /缺少配置值/)
+      await submit.execute({ ...repairPlan, summary: 'complete' })
+      assert.equal(repairJob.proposal?.summary, 'complete')
     })
     const repeatedJob = { ...repairJob, id: 'repeated-fixture', status: 'analyzing' as const, proposal: undefined, events: [] }
     await assert.rejects(delivery.analyze!(repeatedJob, home, '', new AbortController().signal, async () => {
       const submit = tools.get('opc_delivery_submit')
-      const repeated = { ...repairPlan, skill_markdown: 'broken unchanged' }
-      await assert.rejects(submit.execute(repeated), /正文换行/)
-      await assert.rejects(submit.execute(repeated), /正文换行/)
+      const repeated = { ...repairPlan, summary: 'broken unchanged' }
+      await assert.rejects(submit.execute(repeated), /部署说明/)
+      await assert.rejects(submit.execute(repeated), /部署说明/)
       await assert.rejects(submit.execute(repeated), /已停止自动重试/)
-    }), /正文换行/)
+    }), /部署说明/)
     const assessment: NonNullable<Parameters<NonNullable<AppDelivery['analyze']>>[6]> = { phase: 'runtime' }
     const requestId = '5dca25e0-de32-4cf1-8ad0-687529b95c9c'
     const assessedJob: import('../src/host/app-delivery.ts').DeliveryJob = {
@@ -711,7 +691,7 @@ test('real worker preserves source, rejects traversal and stale proposal, builds
     await assert.rejects(delivery.prepare(created.id, 'old', expected), /方案已变化/)
     const ready = await delivery.prepare(created.id, reviewed.proposalHash, expected)
     assert.equal(ready.status, 'ready', JSON.stringify(ready))
-    assert.match((await delivery.skillPreview(created.id, expected)).markdown, /lookup/)
+    assert.equal(ready.artifacts['skill.zip'], undefined)
     assert.match(await readFile(join(source, 'main.py'), 'utf8'), /secret-value/)
     assert.equal(await readFile(join(root, 'review/source/Dockerfile')).then(() => true, () => false), true)
     await assert.rejects(delivery.publish(created.id, { artifactHash: 'bad', config: [] }, expected), /交付包/)
@@ -724,13 +704,9 @@ test('real worker preserves source, rejects traversal and stale proposal, builds
     assert.equal(accepted.version, undefined)
     deployed = { status: 'running', app_url: url, current_version: 1, build_log: 'wrong receipts' }
     await assert.rejects(delivery.verify(created.id, expected), /回执/)
-    deployed.build_log = ['app.tar', 'skill.zip'].map(name => `[Artifact] ${name}:${ready.hashes[name]}\n`).join('')
+    deployed.build_log = ['app.tar'].map(name => `[Artifact] ${name}:${ready.hashes[name]}\n`).join('')
     const verified = await delivery.verify(created.id, expected)
     assert.equal(verified.status, 'verified', JSON.stringify(verified))
-    const invoked = await delivery.invoke(created.id, 'lookup', {}, undefined, expected, async () => { throw new Error('read should not approve') })
-    assert.equal(invoked.status, 200)
-    deployed.current_version = 2
-    await assert.rejects(delivery.invoke(created.id, 'lookup', {}, undefined, expected, async () => true), /版本/)
     const applicationSignal = contexts.captureApplication(expected).signal
     contexts.switchTenant('two')
     assert.equal(contexts.applicationContextId, expected)
@@ -864,7 +840,7 @@ test('idempotent publish reconciliation, pure-page verification, reopenReview, u
     assert.equal(reconciled.version, 1)
 
     // 4. Pure-page verify enters awaiting_page_verification (not failed!), and updates credentials without rebuild
-    deployed.build_log = ['app.tar', 'skill.zip'].map(name => `[Artifact] ${name}:${readyAgain.hashes[name]}\n`).join('') + `[Artifact-Build] build_app.tar:deadbeef\n`
+    deployed.build_log = ['app.tar'].map(name => `[Artifact] ${name}:${readyAgain.hashes[name]}\n`).join('') + `[Artifact-Build] build_app.tar:deadbeef\n`
     const awaitingPage = await delivery.verify(created.id, expected, { credentials: { APP_USER: 'admin', APP_PASS: 'pass123' } })
     assert.equal(awaitingPage.status, 'awaiting_page_verification')
     assert.equal(storedCreds[created.id]?.APP_USER, undefined)
@@ -889,7 +865,7 @@ test('idempotent publish reconciliation, pure-page verification, reopenReview, u
   }
 })
 
-test('proposal evidence, staged files and rollback historical skill.zip sync', async () => {
+test('proposal evidence, staged files and rollback deployment receipt', async () => {
   const home = await mkdtemp(join(tmpdir(), 'opc-app-align-'))
   const server = createServer((req, res) => {
     res.setHeader('Content-Type', 'text/plain')
@@ -908,7 +884,7 @@ test('proposal evidence, staged files and rollback historical skill.zip sync', a
     const delivery = new AppDelivery(core, join(home, 'data'), { async read(id) { return stored[id] ?? {} }, async write(id, values) { stored[id] = values } })
     const expected = contexts.applicationContextId!
 
-    let v1SkillZipBytes: Buffer | undefined
+    let corruptRollbackLog = false
     let v1Hashes: Record<string, string> = {}
     let deployed: Record<string, any> = {}
 
@@ -919,22 +895,17 @@ test('proposal evidence, staged files and rollback historical skill.zip sync', a
       if (path === '/align-app/rollback' && options?.method === 'POST') {
         deployed.current_version = 1
         deployed.config_fingerprint = 'fp-v1'
-        deployed.build_log = ['app.tar', 'skill.zip'].map(name => `[Artifact] ${name}:${v1Hashes[name]}\n`).join('')
+        deployed.build_log = `[Artifact] app.tar:${corruptRollbackLog ? 'other' : v1Hashes['app.tar']}\n`
         return {
           slug: 'align-app',
           previous_version: 2,
           current_version: 1,
           config_fingerprint: 'fp-v1',
-          skill_zip_sha256: v1Hashes['skill.zip'],
           version: {
             version: 1,
             app_tar_sha256: v1Hashes['app.tar'],
-            skill_zip_sha256: v1Hashes['skill.zip'],
           },
         }
-      }
-      if (path === '/align-app/versions/1/artifacts/skill.zip') {
-        return { bytes: v1SkillZipBytes, sha256: v1Hashes['skill.zip'] }
       }
       return deployed
     }
@@ -994,12 +965,6 @@ test('proposal evidence, staged files and rollback historical skill.zip sync', a
     const ready = await delivery.prepare(created.id, reviewed.proposalHash, expected)
     assert.equal(ready.status, 'ready', ready.error)
     v1Hashes = ready.hashes
-    v1SkillZipBytes = await readFile(join(jobDir, ready.revision, 'bundle/skill.zip'))
-    const packagedInvoker = unzipSync(v1SkillZipBytes)['scripts/invoke_api.py']
-    assert.ok(packagedInvoker)
-    assert.deepEqual(Buffer.from(packagedInvoker),
-      await readFile(new URL('../runtime/app_delivery/scripts/invoke_api.py', import.meta.url)))
-
     await publishConfirmed(delivery, created.id, { artifactHash: ready.artifactHash, config: [] }, expected)
     deployed = {
       status: 'running',
@@ -1010,25 +975,15 @@ test('proposal evidence, staged files and rollback historical skill.zip sync', a
     }
     // Simulate local job had different hashes before rollback to v1
     const rb = await delivery.rollback('align-app', 1, '恢复 v1', expected)
-    assert.equal(rb.local_skill_synced, true)
-    assert.equal(rb.local_skill_verified, true)
+    assert.equal(rb.verification?.status, 'verified-rolled-back')
     const afterRb = (await delivery.list(expected))[0]
     assert.equal(afterRb.status, 'verified')
     assert.equal(afterRb.version, 1)
 
-    const bundle = JSON.parse(await readFile(join(jobDir, 'job.json'), 'utf8'))
-    const archive = unzipSync(new Uint8Array(v1SkillZipBytes!))
-    const operationFile = Object.keys(archive).find(name => name.endsWith('references/operations.json'))!
-    const historicalContract = JSON.parse(Buffer.from(archive[operationFile]).toString())
-    historicalContract.verification.cases.push({ operation: 'missing-operation', json_contains: { ok: true } })
-    archive[operationFile] = Buffer.from(JSON.stringify(historicalContract))
-    v1SkillZipBytes = Buffer.from(zipSync(archive))
-    v1Hashes = { ...bundle.hashes, 'skill.zip': createHash('sha256').update(v1SkillZipBytes).digest('hex') }
-    const invalid = await delivery.rollback('align-app', 1, '版本包含无效验证用例', expected)
-    assert.equal(invalid.local_skill_verified, false)
+    corruptRollbackLog = true
+    const invalid = await delivery.rollback('align-app', 1, '校验历史版本回执', expected)
     assert.equal(invalid.verification?.status, 'probe-warning')
-    assert.match(invalid.verification?.detail, /有效的只读业务接口/)
-    assert.equal((await delivery.getJob(invalid.job_id!, expected)).failureStage, 'verification')
+    assert.match(invalid.verification?.detail, /制品回执不一致/)
   } finally {
     server.closeAllConnections()
     await new Promise<void>(r => server.close(() => r()))
@@ -1036,7 +991,7 @@ test('proposal evidence, staged files and rollback historical skill.zip sync', a
   }
 })
 
-test('work-opc full parity: original secret preservation, loopback guard, unconditional storage mounts, single active skill with SKILL.md, local version archive fallback, build failure context, and transient 502 probe retry', async () => {
+test('work-opc full parity: original secret preservation, loopback guard, unconditional storage mounts, single active deployment and historical rollback, build failure context, and transient 502 probe retry', async () => {
   const home = await mkdtemp(join(tmpdir(), 'opc-app-parity-'))
   let lookupAttempts = 0
   let healthRequests = 0
@@ -1103,10 +1058,8 @@ test('work-opc full parity: original secret preservation, loopback guard, uncond
       if (path === '/parity-app/rollback' && options?.method === 'POST') {
         deployed.current_version = options.body && (options.body as { target_version: number }).target_version
         deployed.status = 'running'
-        return { slug: 'parity-app', previous_version: 3, current_version: deployed.current_version }
-      }
-      if (path.includes('/artifacts/skill.zip')) {
-        throw new AppRequestError(404, 'artifact not on remote')
+        return { slug: 'parity-app', previous_version: 3, current_version: deployed.current_version,
+          version: { app_tar_sha256: /^\[Artifact\] app\.tar:([^\n]+)/.exec(deployed.build_log)?.[1] } }
       }
       return deployed
     }
@@ -1209,16 +1162,12 @@ test('work-opc full parity: original secret preservation, loopback guard, uncond
       status: 'running',
       app_url: url,
       current_version: 2,
-      build_log: ['app.tar', 'skill.zip'].map(name => `[Artifact] ${name}:${ready.hashes[name]}\n`).join(''),
+      build_log: ['app.tar'].map(name => `[Artifact] ${name}:${ready.hashes[name]}\n`).join(''),
     }
     const verifiedV1 = await delivery.verify(created.id, expected)
     assert.equal(verifiedV1.status, 'verified')
     assert.equal(healthRequests, 0)
     assert.ok(lookupAttempts >= 2, 'probe should have retried after first 502 response')
-    await delivery.setSkillEnabled(created.id, false, expected)
-    await assert.rejects(delivery.invoke(created.id, 'lookup', {}, undefined, expected, async () => true), /已停用/)
-
-    // Deploy a second job (v2) for the same slug -> v1 is demoted so only one active skill per slug exists
     deployed.can_manage = true
     const createdV2 = await delivery.create({ name: '对齐测试 v2', slug: 'parity-app', source, upgrade: true }, 'session', expected)
     await delivery.startAnalysis(createdV2.id, '', expected)
@@ -1237,7 +1186,7 @@ test('work-opc full parity: original secret preservation, loopback guard, uncond
       status: 'running',
       app_url: url,
       current_version: 3,
-      build_log: ['app.tar', 'skill.zip'].map(name => `[Artifact] ${name}:${readyV2.hashes[name]}\n`).join(''),
+      build_log: ['app.tar'].map(name => `[Artifact] ${name}:${readyV2.hashes[name]}\n`).join(''),
     }
     expectedCredential = 'third-version-secret'
     await delivery.verify(createdV2.id, expected)
@@ -1246,27 +1195,11 @@ test('work-opc full parity: original secret preservation, loopback guard, uncond
     const verifiedJobs = allJobs.filter((j: any) => j.status === 'verified')
     assert.equal(verifiedJobs.length, 1, 'only one job per slug should remain verified')
     assert.equal(verifiedJobs[0].id, createdV2.id)
-    assert.equal(verifiedJobs[0].userDisabled, true)
-
-    const abortController = new AbortController()
-    const provider = new AppSkillProvider(delivery, { invalidate() {}, signal: abortController.signal })
-    assert.deepEqual(await provider.list({ signal: abortController.signal } as any), [])
-    await delivery.setSkillEnabled(createdV2.id, true, expected)
-    const candidates = await provider.list({ signal: abortController.signal } as any)
-    assert.equal(candidates.length, 1)
-    const skillDoc = await provider.get(candidates[0], { signal: abortController.signal } as any)
-    assert.ok(skillDoc?.content.includes('## DSH 调用方式'), 'AppSkillProvider should include SKILL.md and DSH invocation guide')
-    await delivery.setSkillEnabled(createdV2.id, false, expected)
-
-    // A missing remote skill.zip uses the target version's local archive and task.
-    expectedCredential = 'orig-secret-123'
-    deployed.build_log = ['app.tar', 'skill.zip'].map(name => `[Artifact] ${name}:${ready.hashes[name]}\n`).join('')
+    deployed.build_log = ['app.tar'].map(name => `[Artifact] ${name}:${ready.hashes[name]}\n`).join('')
     const rb = await delivery.rollback('parity-app', 2, '回退到 v2', expected)
-    assert.equal(rb.local_skill_synced, true)
-    assert.equal(rb.local_skill_verified, true)
+    assert.equal(rb.verification?.status, 'verified-rolled-back')
     assert.equal(rb.job_id, created.id)
-    assert.deepEqual(await provider.list({ signal: abortController.signal } as any), [])
-    abortController.abort()
+    assert.equal((await delivery.getJob(created.id, expected)).status, 'verified')
   } finally {
     server.closeAllConnections()
     await new Promise<void>(r => server.close(() => r()))
@@ -1274,7 +1207,7 @@ test('work-opc full parity: original secret preservation, loopback guard, uncond
   }
 })
 
-test('parity additions: opcConfig, checkSlug, getJob, skillPreview contract/sha256, proposed read, resume mode, and saveLocalArtifact', async () => {
+test('parity additions: opcConfig, checkSlug, getJob, proposed read, resume mode, and saveLocalArtifact', async () => {
   const home = await mkdtemp(join(tmpdir(), 'opc-app-parity-new-'))
   try {
     const source = join(home, 'source')
@@ -1418,11 +1351,6 @@ test('parity additions: opcConfig, checkSlug, getJob, skillPreview contract/sha2
     assert.equal(ready.status, 'ready')
     assert.ok(ready.artifacts && ready.artifacts['app-manifest.json'])
 
-    const preview = await delivery.skillPreview(created.id, expected)
-    assert.ok(preview.markdown.includes('fresh-app'))
-    assert.equal(preview.contract.slug, 'fresh-app')
-    assert.match(preview.sha256, /^[a-f0-9]{64}$/)
-
     const saved = await delivery.saveLocalArtifact(created.id, 'app-manifest.json', expected, downloads)
     assert.ok(saved.path.startsWith(downloads))
     const savedContent = JSON.parse(await readFile(saved.path, 'utf8'))
@@ -1459,7 +1387,7 @@ test('a healthy old version does not end polling for a newer build', async () =>
   } finally { await rm(home, { recursive: true, force: true }) }
 })
 
-test('skill delivery waits for the selected AI at build and runtime before enabling the version', async () => {
+test('structured delivery waits for the selected AI at build and runtime before enabling the version', async () => {
   const home = await mkdtemp(join(tmpdir(), 'opc-ai-approval-'))
   try {
     const contexts = new ContextStore()
@@ -1556,7 +1484,7 @@ test('domain deployment completes without AI and preserves the full failed attem
     const requestId = 'fixture-request'
     const saved = { id, name: 'App', slug: 'test-app', url, session: 'parent', analysisSessionId, events: [],
       revision, archivedRevision: revision, requestId, status: 'building', published: true, deploymentCheck: 'domain',
-      proposal: { ...proposal(url), delivery_format: 1 }, hashes: { 'app.tar': 'a', 'skill.zip': 'b', 'delivery.json': 'c' } }
+      proposal: { ...proposal(url), delivery_format: 1 }, hashes: { 'app.tar': 'a', 'delivery.json': 'c' } }
     await mkdir(join(root, revision), { recursive: true })
     await writeFile(join(root, 'job.json'), JSON.stringify(saved))
     const buildLog = 'build beginning\n' + 'log from compiler\n'.repeat(1900)
@@ -1570,7 +1498,7 @@ test('domain deployment completes without AI and preserves the full failed attem
         ...(options?.query?.startup_check === '1' ? { startup_check: startupCheck } : {}),
       }
       assert.equal(path, '/test-app')
-      return { status: 'running', current_version: 1, app_url: url, build_log: '[Artifact] app.tar:a\n[Artifact] skill.zip:b\n[Artifact] delivery.json:c\n' }
+      return { status: 'running', current_version: 1, app_url: url, build_log: '[Artifact] app.tar:a\n[Artifact] delivery.json:c\n' }
     }
     assert.equal((await delivery.verify(id, expected, { automatic: true })).status, 'building')
     status = 'running'
@@ -1616,6 +1544,34 @@ test('domain deployment completes without AI and preserves the full failed attem
     }
     await delivery.startAnalysis(id, '核对启动失败', expected, 'a-different-parent', { mode: 'repair' })
     await received.promise
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('rollback verifies a historical application without loading its old skill archive', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'opc-rollback-'))
+  try {
+    const contexts = new ContextStore()
+    contexts.replace({ issuer: 'https://example.test', subject: 'alice', tenant: 'one', spaces: ['one'], generation: 1 })
+    const expected = contexts.applicationContextId!
+    const core = Object.assign(new EventEmitter(), { auth: { contexts } }) as unknown as OpcCore
+    const delivery = new AppDelivery(core, home, { async read() { return {} }, async write() {} })
+    const calls: string[] = []
+    delivery.platform = async (path, _context, options) => {
+      calls.push(path)
+      if (path === '/test-app/rollback') {
+        assert.deepEqual(options?.body, { target_version: 1, reason: '恢复应用' })
+        return { ok: true, current_version: 1, config_fingerprint: 'runtime-config', version: { app_tar_sha256: 'old-app' } }
+      }
+      assert.equal(path, '/test-app')
+      return { status: 'running', current_version: 1, config_fingerprint: 'runtime-config',
+        build_log: '[Artifact] app.tar:old-app\n[Artifact] skill.zip:unavailable\n' }
+    }
+    const result = await delivery.rollback('test-app', 1, '恢复应用', expected)
+    assert.equal(result.active_version, 1)
+    assert.equal(result.verification.status, 'verified-rolled-back')
+    assert.deepEqual(calls, ['/test-app/rollback', '/test-app'])
   } finally {
     await rm(home, { recursive: true, force: true })
   }
@@ -1777,7 +1733,7 @@ print(json.dumps({"report": report, "proposal": proposal}, ensure_ascii=False))
   }
 })
 
-test('upgrade list failure detection, previousJobId inheritance, updateConfig credentials, and AppSkillProvider safety', async () => {
+test('upgrade list failure detection, previousJobId inheritance, and updateConfig credentials', async () => {
   const home = await mkdtemp(join(tmpdir(), 'opc-upgrade-host-'))
   try {
     const server = createServer((req, res) => {
@@ -1877,15 +1833,6 @@ test('upgrade list failure detection, previousJobId inheritance, updateConfig cr
       assert.deepEqual(listed.map(j => j.id), [v3Id, v2Id, v1Id])
       assert.equal(listed[1].status, 'failed')
       assert.equal(listed[1].error, 'v2 auto-rolled back')
-
-      // B. AppSkillProvider.get() returns undefined cleanly if remote version doesn't match locator
-      const provider = new AppSkillProvider(delivery, { invalidate() {}, signal: new AbortController().signal })
-      const skillRes = await provider.get(
-        { name: 'app-up-app', description: '', source: 'opc-apps', provider: 'opc-apps', rank: 350,
-          invocation: { modelInvocable: true, userInvocable: true }, locator: { id: v3Id, context: expected, version: 3 } },
-        { signal: new AbortController().signal } as any,
-      )
-      assert.equal(skillRes, undefined)
 
       // C. Remove v3, updateConfig updates publish-config-reqv1 credentials and verify succeeds with new secret
       await rm(join(scopeDir, v3Id), { recursive: true, force: true })
@@ -2176,7 +2123,7 @@ test('attachAppAgent keeps the same session for deployment preparation and post-
     assert.deepEqual(deliveryInstructions.match(/^## \d+\..+$/gm), [
       '## 1. 获取应用信息',
       '## 2. 做部署所需的改造',
-      '## 3. 生成技能并提交',
+      '## 3. 提交部署方案',
     ])
     assert.match(deliveryInstructions, /storage_mounts/)
     assert.match(deliveryInstructions, /credential_sources/)
@@ -2224,7 +2171,7 @@ test('attachAppAgent keeps the same session for deployment preparation and post-
   }
 })
 
-test('skill delivery excludes workspace metadata from directory and ZIP uploads while preserving application inputs', async () => {
+test('structured delivery excludes workspace metadata from directory and ZIP uploads while preserving application inputs', async () => {
   const home = await mkdtemp(join(tmpdir(), 'opc-bundle-metadata-'))
   try {
     const url = 'http://test-app.apps.opc.test'
@@ -2252,7 +2199,6 @@ test('skill delivery excludes workspace metadata from directory and ZIP uploads 
     const plan = {
       ...base,
       delivery_format: 1,
-      skill_markdown: '# 查询记录\n',
       changes: [{ ...base.changes[0], content: 'FROM python:3.11-alpine\nCOPY src /app\nCMD ["python", "/app/main.py"]\n' }],
       contract: {
         ...base.contract,
@@ -2277,7 +2223,7 @@ test('skill delivery excludes workspace metadata from directory and ZIP uploads 
   }
 })
 
-test('skill delivery bundles authored files, explicit mounts and the submitted skill without legacy enrichment', async () => {
+test('structured delivery bundles authored files and explicit mounts without a skill', async () => {
   const root = await mkdtemp(join(tmpdir(), 'opc-skill-delivery-'))
   try {
     const source = join(root, 'app')
@@ -2286,15 +2232,14 @@ test('skill delivery bundles authored files, explicit mounts and the submitted s
     await mkdir(source, { recursive: true })
     await writeFile(join(source, 'main.py'), 'def lookup():\n    return {"ok": True}\n')
     await worker({ action: 'prepare', root: jobRoot, source, slug: 'test-app', url })
-    const markdown = '# 查询测试记录\n\n使用 lookup 查询测试记录。JSON 里的 `\\n` 是示例。\n'
     const sql = 'CREATE TABLE IF NOT EXISTS records (id INTEGER PRIMARY KEY);\n'
     const previous = proposal(url)
     const contract = { ...previous.contract, storage_mounts: [],
       build_context: [...previous.contract.build_context, 'db/init.sql'] }
-    const plan = { ...previous, delivery_format: 1, skill_markdown: markdown, contract,
+    const plan = { ...previous, delivery_format: 1, contract,
       changes: [...previous.changes, { path: 'db/init.sql', reason: '初始化表结构', content: sql }] }
     const result = await worker({ action: 'bundle', root: jobRoot, revision: 'r1', proposal: plan, dockerfile_only: true })
-    assert.equal(result.skill_markdown, '---\nname: app-test-app\ndescription: "查询测试记录"\n---\n\n' + markdown)
+    await assert.rejects(readFile(join(jobRoot, 'r1', 'bundle', 'skill.zip')), { code: 'ENOENT' })
     assert.deepEqual(result.proposal.contract.storage_mounts, [])
     assert.deepEqual(result.proposal.contract.apis.map((api: AppDocument) => api.id), ['lookup'])
     const saved = JSON.parse(await readFile(join(jobRoot, 'r1', 'bundle', 'delivery.json'), 'utf8'))
@@ -2339,7 +2284,7 @@ test('live delivery imports browser caches and only snapshots the selected build
     const overview = await worker({ action: 'source_overview', root })
     assert.deepEqual(overview.ignore_files, ['.gitignore'])
     const base = proposal(url)
-    const plan = { ...base, delivery_format: 1, skill_markdown: '# 查询记录\n',
+    const plan = { ...base, delivery_format: 1,
       contract: { ...base.contract, storage_mounts: [], build_context: ['Dockerfile', 'main.py', 'data', '.env'],
         build_exclude: ['data/browser-profile', '.env'],
         configs: [{ key: 'APP_MODE', required: false, secret: false, default: '', source: { path: '.env', keys: ['APP_MODE'] } }],
@@ -2357,7 +2302,7 @@ test('live delivery imports browser caches and only snapshots the selected build
   }
 })
 
-test('skill delivery reports malformed mounts and unresolved configuration references together', async () => {
+test('structured delivery reports malformed mounts and unresolved configuration references together', async () => {
   const home = await mkdtemp(join(tmpdir(), 'opc-declarations-'))
   try {
     const source = join(home, 'source')
@@ -2369,7 +2314,6 @@ test('skill delivery reports malformed mounts and unresolved configuration refer
     await worker({ action: 'prepare', root, source, slug: 'test-app', url })
     const base = proposal(url)
     const plan = { ...base, delivery_format: 1, config_format: 1,
-      skill_markdown: '---\nname: app-test-app\ndescription: 查询记录\n---\n查询记录。\n',
       contract: { ...base.contract, storage_mounts: [{ id: 'attachments', kind: 'uploads', path: '/app/data' }],
         resources: [{ id: 'shared-lookup', type: 'redis' }, { id: 'undeclared-type' }],
         auth_profiles: { login: { username_env: 'LOGIN_USER', password_env: 'LOGIN_PASSWORD' } },
@@ -2602,7 +2546,7 @@ test('plaintext input, generated values and final configuration artifacts stay c
   const delivery = new AppDelivery(core, home, {
     async read(id) { return values.get(id) ?? {} },
     async write(id, value) { values.set(id, value) },
-  }, { requireSkillDelivery: true })
+  }, { requireStructuredDelivery: true })
   const expected = contexts.applicationContextId!
   const url = 'http://test-app.apps.example.test'
   const digest = async (form: FormData, key: string) => createHash('sha256')
@@ -2615,12 +2559,13 @@ test('plaintext input, generated values and final configuration artifacts stay c
     if (path === '/check-slug') return { available: true, app_url: url }
     if (path === '/resources') return { delivery_format: 1, config_format: 1, visible_config_values: true, domain_deployment_check: true, resources: [] }
     if (path === '/deliveries' && form) {
+      assert.equal(form.has('skill_zip'), false)
       if (failArchive) throw new Error('fixture archive unavailable')
       const planHash = await digest(form, 'delivery_plan')
       archivedPlans.set(form.get('revision'), planHash)
       return {
         revision: form.get('revision'), slug: form.get('slug'),
-        app_tar_sha256: await digest(form, 'app_tar'), skill_zip_sha256: await digest(form, 'skill_zip'),
+        app_tar_sha256: await digest(form, 'app_tar'),
         delivery_plan_sha256: planHash,
       }
     }
@@ -2628,13 +2573,14 @@ test('plaintext input, generated values and final configuration artifacts stay c
       // Inspect the multipart on the wire, where FormData transforms string line endings.
       const wire = await new Request(url, { method: 'POST', body: form }).formData()
       assert.equal(wire.get('deployment_check'), 'domain')
+      assert.equal(wire.has('skill_zip'), false)
       const manifest = wire.get('delivery_plan')
       assert.equal(typeof manifest, 'string')
       const planHash = createHash('sha256').update(String(manifest)).digest('hex')
       assert.equal(planHash, archivedPlans.get(wire.get('delivery_revision')))
       requestedConfig = JSON.parse(String(wire.get('app_config')))
       return { app_url: url, status: 'building', version: 1, published_version: 0, request_id: wire.get('request_id'),
-        app_tar_sha256: await digest(wire, 'app_tar'), skill_zip_sha256: await digest(wire, 'skill_zip'), delivery_plan_sha256: planHash }
+        app_tar_sha256: await digest(wire, 'app_tar'), delivery_plan_sha256: planHash }
     }
     throw new Error('unexpected fixture route')
   }
@@ -2654,7 +2600,6 @@ test('plaintext input, generated values and final configuration artifacts stay c
     const plan = {
       ...base, delivery_format: 1, config_format: 1,
       readiness: { outcome: 'ready', reason: '已有源码和配置证据' },
-      skill_markdown: '---\nname: app-test-app\ndescription: 查询示例\n---\n查询记录。\n',
       contract: { ...base.contract, configs: declarations, storage_mounts: [], verification: {
         ...base.contract.verification, targets: [{ id: 'fixture-records', kind: 'operation', operation: 'lookup', expected: '返回示例查询记录' }],
       } },
@@ -2721,7 +2666,7 @@ test('plaintext input, generated values and final configuration artifacts stay c
     const legacyJob = JSON.parse(approvedJob)
     delete legacyJob.proposal.delivery_format
     await writeFile(jobFile, JSON.stringify(legacyJob))
-    await assert.rejects(delivery.confirmDeployment(ready.id, input, expected), /旧交付稿缺少/)
+    await assert.rejects(delivery.confirmDeployment(ready.id, input, expected), /缺少结构化部署方案/)
     await writeFile(jobFile, approvedJob)
     const { confirmationToken, artifactHash } = await delivery.confirmDeployment(ready.id, input, expected)
     assert.notEqual(artifactHash, rebuilt.artifactHash)

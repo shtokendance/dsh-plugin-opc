@@ -22,7 +22,6 @@ export function proposalParameters(port: number, portLocked: boolean, updating: 
       outcome: { ...text, enum: ['ready', 'blocked'] },
       reason: text,
     } },
-    skill_markdown: { ...str, description: '提交带实际换行的 Markdown 正文，从标题或正文开头。插件生成 YAML 文件头。记录真实业务操作与调用方式，通过配置键引用部署值。' },
     issues: { ...objects, items: { ...object, properties: {
       id: text, evidence: text, impact: text, recommendation: text,
     } } },
@@ -65,7 +64,7 @@ export function proposalParameters(port: number, portLocked: boolean, updating: 
         resource_id: { ...str, description: '原样填写 resources 返回的 id。' },
         resource_key: { ...str, description: '原样填写该资源 env_keys 中的字段名，区分大小写。' },
         preserve_on_upgrade: { ...bool, description: '该值用于读取历史数据时设为 true，例如字段加密密钥或查询盐。' },
-        value_plan: { ...object, description: '每个必填项声明取值方式。generate 由系统按规格生成；input 由用户在部署会话或配置表单填写。', properties: {
+        value_plan: { ...object, description: '每个必填项声明取值方式。generate 由系统按规格生成。input 留给用户在第 3 步运行配置表单填写，可先提交方案。', properties: {
           kind: { ...text, enum: ['default', 'source', 'resource', 'input', 'generate', ...(updating ? ['inherit'] : [])] },
           bytes: { type: 'integer', description: 'generate 时必填，随机字节数（16–128）' },
           encoding: { ...str, enum: ['base64', 'base64url', 'hex'] },
@@ -79,7 +78,7 @@ export function proposalParameters(port: number, portLocked: boolean, updating: 
           name: str, kind: str, container_path: str, purpose: str, resource_id: str,
         } },
       },
-      credential_sources: { ...object, description: '用于业务技能的已有凭据源码引用。键是登录凭据的引用名，值为 {path,keys} 或 {path,line,name}。鉴权使用的引用名须与 configs 或本对象对应。' },
+      credential_sources: { ...object, description: '用于部署核验的已有凭据源码引用。键是登录凭据的引用名，值为 {path,keys} 或 {path,line,name}。鉴权使用的引用名须与 configs 或本对象对应。' },
       auth_profile: { ...object, description: '保留原认证；凭据只写运行时环境变量名', properties: {
         page_auth_required: bool, api_auth_required: bool, username_env: str, password_env: str,
         token_env: str, login_url: str, login_method: str, token_json_path: str,
@@ -94,7 +93,7 @@ export function proposalParameters(port: number, portLocked: boolean, updating: 
         question: text, evidence: { ...strings, required: true }, affected: { ...strings, required: true }, action: text,
         reason: { ...text, enum: ['external_authorization', 'missing_credential', 'role_change'] },
       } } },
-      apis: { ...objects, required: true, description: '填写技能可使用的真实接口，没有时为 []。auth 写入实际规则，仅沿用共同规则时可省略。', items: { ...object, properties: {
+      apis: { ...objects, required: true, description: '填写用于部署核验的真实接口，没有时为 []。auth 写入实际规则，仅沿用共同规则时可省略。', items: { ...object, properties: {
         id: text, method: text, path: text, purpose: text,
         evidence: { ...strings, required: true },
         parameters: { ...objects, required: true, items: { ...object, properties: {
@@ -109,7 +108,7 @@ export function proposalParameters(port: number, portLocked: boolean, updating: 
         effect: { ...text, enum: ['read', 'write', 'destructive', 'external'] },
         confirmation_required: { ...bool, required: true, description: 'effect 为 write、destructive 或 external 时必须为 true' },
       } } },
-      pages: { ...objects, required: true, description: '填写技能可使用的真实页面，没有时为 []。',
+      pages: { ...objects, required: true, description: '填写用于部署核验的真实页面，没有时为 []。',
         items: { ...object, properties: {
           path: text, purpose: text, evidence: { ...strings, required: true },
           actions: { type: 'array', required: true, items: { oneOf: [str, object] } }, auth: routeAuth,

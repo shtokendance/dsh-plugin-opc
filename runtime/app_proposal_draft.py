@@ -5,16 +5,14 @@ import uuid
 from app_delivery.scripts import delivery as d
 
 
-TEXT_SECTION = re.compile(r"(file|reference)\.([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})")
+TEXT_SECTION = re.compile(r"file\.([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})")
 CONTRACT_SECTION = re.compile(r"contract\.[a-z][a-z0-9_]{0,63}")
-REFERENCE_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}")
 PROPOSAL_FIELDS = {
     "proposal", "summary", "readiness", "contract", "issues",
-    "unresolved", "changes", "decisions", "skill_markdown",
+    "unresolved", "changes", "decisions",
 }
 MAX_PART_BYTES = 12_000
 MAX_DRAFT_BYTES = 16 * 1024 * 1024
-MAX_REFERENCE_BYTES = 2 * 1024 * 1024
 
 
 def proposal_draft(root, action, body):
@@ -53,7 +51,7 @@ def save_part(sections, section, body):
               "请提供从 1 开始的段号和是否为末段")
     is_array = items is not None
     if is_array:
-        d.require(isinstance(items, list) and content is None and section not in {"proposal", "skill_markdown"}
+        d.require(isinstance(items, list) and content is None and section != "proposal"
                   and not TEXT_SECTION.fullmatch(section), "数组分段请只提供 items，并指定数组字段")
         content = json.dumps(items, ensure_ascii=False, separators=(",", ":"))
     else:
@@ -106,7 +104,7 @@ def assemble_proposal(data, draft_id):
             values[section] = [item for part in field["parts"] for item in json.loads(part)]
             continue
         content = "".join(field["parts"])
-        if section == "skill_markdown" or TEXT_SECTION.fullmatch(section):
+        if TEXT_SECTION.fullmatch(section):
             values[section] = content
         else:
             try:
@@ -116,14 +114,11 @@ def assemble_proposal(data, draft_id):
     proposal = values.pop("proposal", {})
     d.require(isinstance(proposal, dict), "草稿 proposal 必须为 JSON 对象")
     files = {}
-    references = {}
     for section, value in values.items():
         if section in PROPOSAL_FIELDS:
             proposal[section] = value
         elif section.startswith("file."):
             files[section[5:]] = value
-        elif section.startswith("reference."):
-            references[section[10:]] = value
     for section, value in values.items():
         if section.startswith("contract."):
             contract = proposal.setdefault("contract", {})
@@ -138,6 +133,4 @@ def assemble_proposal(data, draft_id):
             change["content"] = files[change["id"]]
             remaining_files.discard(change["id"])
     d.require(not remaining_files, f"草稿文件未在 changes 登记：{'、'.join(sorted(remaining_files))}")
-    if references:
-        proposal["skill_references"] = references
     return proposal

@@ -29,7 +29,7 @@ test('selected AI declares acceptance for static apps and explicit route authent
         expected: '返回交付页面标题', evidence: ['index.html:1'] }] },
     }
     const proposal = { summary: '按实际源码交付静态页面', delivery_format: 1, config_format: 1, verification_format: 1,
-      changes: [], skill_markdown: '---\nname: app-fixture\ndescription: 打开样例页面\n---\n查阅页面。\n' }
+      changes: [] }
     const validate = (version: AppDocument) => worker({ action: 'validate', root, proposal: { ...proposal, contract: version } })
     assert.equal((await validate(contract)).valid, true)
 
@@ -64,7 +64,7 @@ test('selected AI declares acceptance for static apps and explicit route authent
   }
 })
 
-test('delivery validates configuration and skill credential references together before bundling', async () => {
+test('delivery validates configuration and verification credential references together before bundling', async () => {
   const workspace = await mkdtemp(join(tmpdir(), 'opc-credential-contract-'))
   try {
     const source = join(workspace, 'source')
@@ -76,7 +76,6 @@ test('delivery validates configuration and skill credential references together 
     await worker({ action: 'prepare', root, source, slug: 'fixture', url })
     const proposal = {
       summary: '检查技能凭据来源', delivery_format: 1, config_format: 1, verification_format: 1, changes: [],
-      skill_markdown: '# 查阅页面\n\n保留应用已有的登录方式。\n',
       contract: {
         schema_version: 1, slug: 'fixture', base_url: url, name: 'Fixture', description: 'Fixture application',
         runtime: { language: 'html', version: '5', port: 80 }, build_context: ['Dockerfile'],
@@ -97,8 +96,6 @@ test('delivery validates configuration and skill credential references together 
     proposal.contract.configs = []
     Object.assign(proposal.contract.credential_sources, { LOCAL_TOKEN: { path: 'settings.py', line: 1, name: 'LOCAL_TOKEN' } })
     assert.equal((await validate()).valid, true)
-    proposal.skill_markdown = '---\\nname: app-fixture\\ndescription: Fixture\\n---\\n# 查阅页面'
-    await assert.rejects(validate(), /skill_markdown.*换行/)
   } finally {
     await rm(workspace, { recursive: true, force: true })
   }
@@ -142,7 +139,6 @@ test('AI resource bindings are checked before Step 3 and carried into its config
     })
     const proposal = {
       summary: '核对运行配置与挂载', config_format: 1, delivery_format: 1, changes: [], unresolved: [],
-      skill_markdown: '---\nname: app-fixture\ndescription: 查询样例页面\n---\n查阅页面。\n',
       contract: {
         schema_version: 1, slug: 'fixture', base_url: url, name: 'Fixture', description: 'Runtime resource fixture',
         runtime: { language: 'html', version: '5', port: 8080 }, build_context: ['Dockerfile'],
@@ -237,7 +233,7 @@ test('rejects malformed startup scripts before review and accepts the corrected 
     await worker({ action: 'prepare', root, source, slug: 'fixture', url })
     const proposal = {
       summary: '检查启动入口', delivery_format: 1, config_format: 1, verification_format: 1,
-      skill_markdown: '# 使用方式\n\n访问应用。\n', changes: [],
+      changes: [],
       contract: {
         schema_version: 1, slug: 'fixture', base_url: url, name: 'Fixture', description: 'Fixture application',
         runtime: { language: 'html', version: '5', port: 80 }, build_context: ['Dockerfile', 'start.sh'],

@@ -99,6 +99,14 @@ test('SKILL.md and UPDATE.md discourage repeated code-runner scans and require e
   }
 })
 
+test('deployment prompts send startup credentials to runtime configuration, without requiring a login account in chat', () => {
+  const firstDeploy = readFileSync(fileURLToPath(new URL('../runtime/app_delivery/SKILL.md', import.meta.url)), 'utf8')
+  const common = readFileSync(fileURLToPath(new URL('../runtime/app_delivery/references/delivery-files.md', import.meta.url)), 'utf8')
+  assert.match(firstDeploy, /使用应用原有的登录和开户流程/)
+  assert.match(common, /第 3 步运行配置.*填写/)
+  assert.doesNotMatch(common, /请设置一个首次登录后台用的管理员密码/)
+})
+
 test('AnalysisBudget emits tool-guard nudges on unexpected non-delivery tools like cua_run_code', () => {
   const budget = new AnalysisBudget({ startedAt: 4_000_000 })
   assert.equal(budget.onUnexpectedToolCall('opc_delivery_inspect'), undefined)

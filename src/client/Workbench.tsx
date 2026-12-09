@@ -160,12 +160,6 @@ const QUICK_COMMANDS: readonly {
     shortCodeKey: 'workbench.quickCmd.mcp.shortCode',
     exampleKey: 'workbench.quickCmd.mcp.example',
   },
-  {
-    id: 'app',
-    labelKey: 'workbench.quickCmd.app.label',
-    shortCodeKey: 'workbench.quickCmd.app.shortCode',
-    exampleKey: 'workbench.quickCmd.app.example',
-  },
 ]
 
 interface GuideStep {

@@ -65,7 +65,7 @@ function formatToolStep(action: string, rawPath?: string, language?: string): st
   if (action === 'template') return `🐳 匹配官方适配 Dockerfile 容器模板${language ? ` (${language})` : ''}`
   if (action === 'inspect_local_storage') return '💾 检测本地数据存储与持久化卷需求'
   if (action === 'propose_file') return path ? `✏️ 规划文件修改建议: ${path}` : '✏️ 规划文件修改方案'
-  if (action === 'submit') return '📋 汇总技术改造方案与业务技能契约'
+  if (action === 'submit') return '📋 汇总技术改造方案与部署契约'
   return `⚡ 执行分析工具: ${action}${path ? ` (${path})` : ''}`
 }
 
@@ -421,7 +421,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
       ? `当前是${assessment.phase === 'build' ? '构建产物' : '运行版本'}验收阶段。先通过 opc_delivery_observe 读取事实，然后提交 opc_delivery_assess 结论。`
       : job.analysisFailure || previousPlan ? '根据本轮已保存的草稿、暂存文件和上次反馈继续，只补缺项和失败相关证据。'
       : isRepair ? '先核对本次失败日志和对应交付文件，沿用已确认方案，只修复导致中断的问题。'
-        : '按技能的三步完成本次应用改造。'
+        : '按部署指南完成本次应用改造。'
 
     const timeout = new AbortController()
     const abort = AbortSignal.any([signal, timeout.signal])
@@ -656,7 +656,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
         return JSON.stringify(await worker({ ...args, ...(args.action === 'reference' ? { name: referenceName } : {}),
           root, values_visible: true, revision: job.failedRevision || job.revision }, abort))
       } }))
-    register(defineTool({ name: 'opc_delivery_propose_file', description: '暂存技能规定的 Dockerfile、配置或 SQL 文件。在 opc_delivery_submit 的 changes 中引用 ID 和实际部署路径。',
+    register(defineTool({ name: 'opc_delivery_propose_file', description: '暂存改造所需的 Dockerfile、配置或 SQL 文件。在 opc_delivery_submit 的 changes 中引用 ID 和实际部署路径。',
       parameters: {
         id: { type: 'string', required: true },
         path: { type: 'string', required: true },
@@ -670,7 +670,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
         if (job.status !== 'analyzing') throw new Error('本轮已提交方案')
         job.events.push(formatToolStep('propose_file', args.path))
         delivery.core.emit('change')
-        const res = await worker({ action: 'propose_file', root, ...args, skill_delivery: true }, abort)
+        const res = await worker({ action: 'propose_file', root, ...args, structured_delivery: true }, abort)
         budget.markDraftSaved()
         extendAnalysisDeadline()
         return JSON.stringify(res)
@@ -679,9 +679,9 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
       description: '按段暂存较大的提案。status 查询已保存段号；save 传 section、part、last，以及 content 或 items；clear 清空指定 section。完整后调用 opc_delivery_submit_draft。',
       parameters: {
         action: { type: 'string', enum: ['status', 'save', 'clear'], required: true },
-        section: { type: 'string', description: 'proposal 或单个字段，如 contract.configs、skill_markdown、file.docker、reference.guide' },
+        section: { type: 'string', description: 'proposal 或单个字段，如 contract.configs、file.docker' },
         part: { type: 'integer', description: '同一字段从 1 开始连续编号' },
-        content: { type: 'string', description: '该段原文。proposal/契约字段拼接后应为合法 JSON，技能正文、文件、参考资料使用原始文本' },
+        content: { type: 'string', description: '该段原文。proposal/契约字段拼接后应为合法 JSON，改造文件使用原始文本' },
         items: { type: 'array', items: { type: 'json' }, description: '为 contract.configs、contract.apis 等数组分批提供结构化条目。字段保持同一种格式。' },
         last: { type: 'boolean', description: '最后一段传 true' },
         replace: { type: 'boolean', description: '修改已保存的指定段时传 true' },
@@ -738,16 +738,8 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
           if (inherit.length) {
             if (!updating) throw new Error('只有应用更新可以继承线上契约字段')
             const active = await readActiveVersion()
-            const baseline = inherit.some(field => field !== 'skill') ? await readActivePlan(active) : undefined
+            const baseline = await readActivePlan(active)
             for (const field of new Set(inherit)) {
-              if (field === 'skill') {
-                const local = await delivery.localAnalysisBaseline(job.slug, active, appCtxId)
-                if (candidate.skill_markdown !== undefined) throw new Error('已提供技能正文，请去掉 inherit 中的 skill')
-                if (!local?.proposal?.skill_markdown) throw new Error('本机缺少可核对的线上技能正文，请保存本次技能正文')
-                candidate.skill_markdown = local.proposal.skill_markdown
-                candidate.skill_references ??= local.proposal.skill_references
-                continue
-              }
               if (!['configs', 'apis', 'pages'].includes(field)) throw new Error('不支持继承该字段')
               if (Object.hasOwn(candidate.contract, field)) throw new Error(`已提供 contract.${field}，请从继承清单中删去该字段`)
               const original = baseline?.contract?.[field]
@@ -772,7 +764,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
             }
           }
           if (savedDraft) {
-            const missing = ['summary', 'readiness', 'skill_markdown'].filter(field => candidate![field] == null)
+            const missing = ['summary', 'readiness'].filter(field => candidate![field] == null)
             const blocked = candidate.unresolved?.length || candidate.contract.unresolved?.length
             const required = ['schema_version', 'name', 'description', 'runtime', 'build_context', 'storage_mounts', 'apis', 'pages']
             if (!blocked) required.push('data_plan', 'configs')
@@ -870,7 +862,7 @@ export function attachAppAgent(ctx: Context, delivery: AppDelivery) {
     }))
     register(defineTool({ name: 'opc_delivery_submit_draft', description: '提交当前任务中由 opc_delivery_draft 保存的草稿。系统自动读取本轮草稿。' +
       (updating ? '仅当你已验证与线上版本兼容时，用 inherit 指定省略并沿用的字段。' : ''),
-      parameters: { ...(updating ? { inherit: { type: 'array', items: { type: 'string', enum: ['configs', 'apis', 'pages', 'skill'] } } as const } : {}) },
+      parameters: { ...(updating ? { inherit: { type: 'array', items: { type: 'string', enum: ['configs', 'apis', 'pages'] } } as const } : {}) },
       output,
       execute: args => submitProposal({}, true, args.inherit),
     }))

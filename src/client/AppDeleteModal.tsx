@@ -216,7 +216,7 @@ export function AppDeleteModal({
                   <span className="oa-code">{app.slug}</span>
                   {app.current_version ? <span className="oa-pill oa-pill-accent">v{app.current_version}</span> : null}
                 </div>
-                <span style={{ color: '#dc2626', fontSize: 12, fontWeight: 500 }}>{t("apps.delete.stopRemoveDomainUninstallSkill")}</span>
+                <span style={{ color: '#dc2626', fontSize: 12, fontWeight: 500 }}>{t("apps.delete.stopAndRemoveDomain")}</span>
               </div>
 
               {recoverySupported && databases.length > 0 && (
