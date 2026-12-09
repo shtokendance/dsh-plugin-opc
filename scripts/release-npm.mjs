@@ -40,18 +40,36 @@ function nextBeta(latest) {
   return `${major}.${minor}.${Number(patch) + 1}-beta`
 }
 
+function requirePendingVersion(branch, candidate, version, latest, customVersion) {
+  if (!customVersion) {
+    const expected = nextBeta(latest)
+    if (candidate !== expected) throw new Error(`${branch} 需要待发布的 ${expected}，当前为 ${candidate}。`)
+    return
+  }
+  if (!candidate.endsWith('-beta') || !stableVersion.test(candidate.slice(0, -5))) {
+    throw new Error(`${branch} 需要已测试的待发布 beta 版本，当前为 ${candidate}。`)
+  }
+  if (!stableVersion.test(latest)) throw new Error(`无法确认 npm 的最新正式版 ${latest}。`)
+  const baseline = latest.split('.').map(BigInt)
+  for (const [index, part] of version.split('.').map(BigInt).entries()) {
+    if (part > baseline[index]) return
+    if (part < baseline[index]) break
+  }
+  throw new Error(`--version ${version} 必须高于 npm 当前版本 ${latest}。`)
+}
+
 const usage = `npm run release:npm -- [操作] [参数]
 
 操作：--init | --check | --resume | --retry-publish | --help
-省略操作时发布当前分支的待发布版本。
+省略操作时同步并发布待发布版本。若当前是已生成的发布分支，则继续核验。
 
 发布参数：
-  --version <版本>            确认正式版本，默认从当前 beta 推导
+  --version <版本>            指定更高的正式版本，默认从当前 beta 推导
   --remote <远端>             默认 origin
   --branch <分支>             默认 release
-  --sync                     先将本地分支快进到远端
-  --git-tag <auto|名称>        创建 Git Tag，auto 生成 v<版本>
-  --push-tag                 推送 Git Tag，未指定名称时使用 auto
+  --sync / --no-sync          默认将本地发布分支快进到远端
+  --git-tag <auto|名称|none>    自定义 Git Tag，只指定此参数时保留在本地，none 不打标签
+  --push-tag / --no-push-tag  官方 registry 默认创建并推送 v<版本>
   --npm-registry <HTTPS URL>  默认 https://registry.npmjs.org/
   --npm-tag <标签>             默认 latest
   --npm-userconfig <路径>     指定已有的 npm 用户配置文件
@@ -69,6 +87,7 @@ const usage = `npm run release:npm -- [操作] [参数]
 
 function parseOptions() {
   const { values } = parseArgs({
+    allowNegative: true,
     options: {
       init: { type: 'boolean' },
       check: { type: 'boolean' },
@@ -111,6 +130,10 @@ function parseOptions() {
     throw new Error('--npm-registry 需要不含凭据、查询参数和片段的 HTTPS 地址。')
   }
   if (!registry.pathname.endsWith('/')) registry.pathname += '/'
+  const useOfficialRegistry = registry.href === officialRegistry
+  const gitTag = values['git-tag'] ?? (values['push-tag'] || useOfficialRegistry ? 'auto' : undefined)
+  const pushTag = values['push-tag'] ?? (values['git-tag'] === undefined && useOfficialRegistry)
+  if (gitTag === 'none' && pushTag) throw new Error('--git-tag none 不能与 --push-tag 一起使用。')
   const seconds = key => {
     const value = Number(values[key])
     if (!Number.isInteger(value) || value < 1 || value > 3600) throw new Error(`--${key} 需要 1 到 3600 秒。`)
@@ -121,9 +144,9 @@ function parseOptions() {
     version: values.version,
     remote: values.remote,
     branch: values.branch,
-    sync: values.sync,
-    gitTag: values['git-tag'] ?? (values['push-tag'] ? 'auto' : undefined),
-    pushTag: values['push-tag'],
+    sync: values.sync ?? true,
+    gitTag: gitTag === 'none' ? undefined : gitTag,
+    pushTag,
     registry: registry.href,
     npmTag: values['npm-tag'],
     userconfig: values['npm-userconfig'] && resolve(root, values['npm-userconfig']),
@@ -281,7 +304,7 @@ function syncRelease(config, version, base, commit) {
 
 async function main() {
   const config = parseOptions()
-  const mode = config.action
+  let mode = config.action
   if (mode === 'help') {
     console.log(usage)
     return
@@ -300,15 +323,17 @@ async function main() {
   }
   requireCleanCheckout()
   const branch = git('branch', '--show-current')
+  const checkoutVersion = readJson('package.json').version
+  if (!mode && stableVersion.test(checkoutVersion) && branch === `chore/release-${checkoutVersion}`) mode = 'resume'
   const continuing = mode === 'resume' || mode === 'retry-publish'
   if (!continuing && branch !== config.branch) throw new Error(`请在 ${config.branch} 分支上开始。`)
   if (config.sync && !continuing) run('git', ['merge', '--ff-only', fetchRelease(config)])
   checkArchiveDirectory(config)
   const manifest = readJson('package.json')
   const head = git('rev-parse', 'HEAD')
-  const version = manifest.version.replace(/-beta$/u, '')
-  if (!stableVersion.test(version)) throw new Error(`不支持的发布版本 ${manifest.version}。`)
-  if (config.version !== undefined && config.version !== version) {
+  const version = (continuing ? undefined : config.version) ?? manifest.version.replace(/-beta$/u, '')
+  if (!stableVersion.test(version)) throw new Error(`不支持的发布版本 ${version}。请指定正式版本号，例如 0.2.0。`)
+  if (continuing && config.version !== undefined && config.version !== version) {
     throw new Error(`--version 指定 ${config.version}，当前源码对应正式版本 ${version}。`)
   }
   let base = head
@@ -318,6 +343,8 @@ async function main() {
     }
     base = git('rev-parse', 'HEAD^')
   }
+  const candidate = continuing ? JSON.parse(git('show', `${base}:package.json`)).version : manifest.version
+  const customVersion = config.version !== undefined || (continuing && candidate !== `${version}-beta`)
   requireReleaseBase(config, base, head)
   if (!continuing) {
     const metadata = await registryMetadata(config)
@@ -334,8 +361,8 @@ async function main() {
       }
       return
     }
-    const expected = nextBeta(latest)
-    if (manifest.version !== expected) throw new Error(`${config.branch} 需要待发布的 ${expected}，当前为 ${manifest.version}。`)
+    requirePendingVersion(config.branch, candidate, version, latest, customVersion)
+    if (metadata.versions?.[version]) throw new Error(`npm 上已存在 ${name}@${version}。`)
     publicationTag(config, version)
     git('var', 'GIT_AUTHOR_IDENT')
     git('var', 'GIT_COMMITTER_IDENT')
@@ -365,9 +392,7 @@ async function main() {
     requireReleaseBase(config, base, commit)
     const current = await registryMetadata(config)
     if (!current.versions?.[version]) {
-      if (nextBeta(current['dist-tags']?.[config.npmTag] ?? current['dist-tags']?.latest) !== `${version}-beta`) {
-        throw new Error(`npm 的 ${config.npmTag} 已变化，请重新核对发布版本。`)
-      }
+      requirePendingVersion(config.branch, candidate, version, current['dist-tags']?.[config.npmTag] ?? current['dist-tags']?.latest, customVersion)
       if (continuing) npm(config, ['whoami'])
       npm(config, ['publish', archive.path, '--access', 'public', '--tag', config.npmTag])
     }
