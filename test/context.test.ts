@@ -16,15 +16,20 @@ test('old work stays invalid after switching A -> B -> A', () => {
   assert.throws(pending.assertCurrent, { code: 'CONTEXT_CHANGED' })
   assert.throws(() => store.switchTenant('C'), { code: 'SPACE_FORBIDDEN' })
 })
-test('pins and search hits cannot cross sessions or turns', () => {
+test('pins and search hits stay scoped to the session and allow cross-turn reads', () => {
   const store = new ContextStore(); store.replace(context)
   const scopes = new KnowledgeScopes(store)
   scopes.pin('s1', { tenantId: 'A', knowledgeBaseId: 'kb1', contextId: contextId(context) })
   scopes.begin('s1', 't1'); scopes.begin('s1', 't2')
-  scopes.recordHits('s1', 't1', ['doc1'])
+  scopes.recordHits('s1', 't1', [{ id: 'doc1', tenantId: 'A' }])
   assert.throws(() => scopes.searchParams('s1', 't1', 'B'), { code: 'SCOPE_MISMATCH' })
-  assert.throws(() => scopes.assertReadable('s1', 't2', 'doc1'), { code: 'SCOPE_MISMATCH' })
+  scopes.assertReadable('s1', 't2', 'doc1')
+  assert.equal(scopes.hitTenant('s1', 't2', 'doc1'), 'A')
+  assert.throws(() => scopes.assertReadable('s1', 't2', 'other'), { code: 'SCOPE_MISMATCH' })
   assert.equal(scopes.scope('s2', 't1'), undefined)
+  scopes.pin('s2', { tenantId: 'A', knowledgeBaseId: 'kb1', contextId: contextId(context) })
+  scopes.begin('s2', 't1')
+  assert.throws(() => scopes.assertReadable('s2', 't1', 'doc1'), { code: 'SCOPE_MISMATCH' })
   scopes.assertReadable('s1', 't1', 'doc1')
   assert.throws(() => scopes.verifyDocument('s1', 't1', 'A', 'kb2'), { code: 'SCOPE_MISMATCH' })
 })
@@ -64,7 +69,11 @@ test('submitted knowledge references override a pin for one turn and reject stal
   assert.throws(() => scopes.assertReadable('s', '1', 'not-a-hit'), { code: 'SCOPE_MISMATCH' })
   scopes.begin('s', '2', 'next question')
   assert.equal(scopes.searchParams('s', '2').knowledge_base_id, 'pinned')
-  assert.throws(() => scopes.begin('s', '3', ref('a') + ref('b')), { code: 'MULTIPLE_KNOWLEDGE_BASES' })
+  scopes.begin('s', '3', ref('a') + ref('b'))
+  assert.deepEqual(scopes.searchTargets('s', '3'), [
+    { tenant_id: 'A', knowledge_base_id: 'a' },
+    { tenant_id: 'A', knowledge_base_id: 'b' },
+  ])
   store.switchTenant('B')
   assert.throws(() => scopes.begin('s', '4', ref('selected')), { code: 'CONTEXT_CHANGED' })
 })

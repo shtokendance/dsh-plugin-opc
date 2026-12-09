@@ -14,24 +14,43 @@ export function registerTools(ctx: Context, core: OpcCore): void {
   const turnPrompt = (agent: ToolAgent, turnStart: number) => agent.session.snapshotEvents().slice(turnStart)
     .flatMap(event => event.type === 'user/message' && event.data.source.kind === 'user'
       ? event.data.content.flatMap(part => part.type === 'text' ? [part.text] : []) : []).join('\n')
-  const scope = (agent: ToolAgent, turn: string, turnStart: number) => {
+  const latestSessionKnowledgePrompt = (agent: ToolAgent, beforeSeq: number, activeContextId: string): string => {
+    const history = agent.session.snapshotEvents().slice(0, beforeSeq)
+    for (let i = history.length - 1; i >= 0; i--) {
+      const event = history[i]
+      if (!event || event.type !== 'user/message' || event.data?.source?.kind !== 'user') continue
+      const text = event.data.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
+      const refs = [...text.matchAll(/\[OPC 知识库\]\(opc-kb:([a-f0-9]{32})\/[^)]+\)/gu)]
+      if (refs.some(match => match[1] === activeContextId)) return text
+    }
+    return ''
+  }
+  const scope = (agent: ToolAgent, turn: string, turnStart: number, explicitKnowledgeBaseId?: string) => {
     const session = String(agent.session.id)
     const old = turns.get(session)
     if (old?.turn !== turn || old.epoch !== core.auth.contexts.epoch) {
       if (old) core.scopes.end(session, old.turn)
-      core.scopes.begin(session, turn, turnPrompt(agent, turnStart))
+      let prompt = turnPrompt(agent, turnStart)
+      if (!prompt.includes('[OPC 知识库](opc-kb:') && !explicitKnowledgeBaseId) {
+        const pinned = core.scopes.pins?.()?.[session]
+        if (!pinned) {
+          const activeContextId = core.auth.contexts.current ? contextId(core.auth.contexts.current) : ''
+          if (activeContextId) prompt = latestSessionKnowledgePrompt(agent, turnStart, activeContextId)
+        }
+      }
+      core.scopes.begin(session, turn, prompt)
       turns.set(session, { turn, epoch: core.auth.contexts.epoch })
     }
     return { session, turn }
   }
-  const knowledge = async <T>(exec: ToolRunContext, action: string, execute: (session: string, turn: string) => Promise<T>) => {
+  const knowledge = async <T>(exec: ToolRunContext, action: string, execute: (session: string, turn: string) => Promise<T>, explicitKnowledgeBaseId?: string) => {
     const agent = exec.agent
     if (!agent) throw new OpcError('AGENT_REQUIRED')
     const { openTurnStartSeq } = ctx.agents.turnBoundaryOf(agent.session)
     if (openTurnStartSeq === null) throw new OpcError('TURN_REQUIRED')
     const turn = String(openTurnStartSeq)
     return failures.run(agent, turn, action, exec.signal, async () => {
-      const current = scope(agent, turn, openTurnStartSeq)
+      const current = scope(agent, turn, openTurnStartSeq, explicitKnowledgeBaseId)
       return execute(current.session, current.turn)
     })
   }
@@ -83,11 +102,32 @@ export function registerTools(ctx: Context, core: OpcCore): void {
     return policy === 'never'
   }
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'opc_knowledge_search', description: '检索企业知识库；遇到 OPC 知识库引用时只传 query，宿主从本轮引用确定空间和知识库；再用 opc_knowledge_read 读取命中正文并注明文档名。',
+    name: 'opc_knowledge_list_bases', description: '列出当前有权限访问的企业知识库精简目录（含名称、knowledge_base_id、所属空间）。当用户未 @ 但自然语言提及某个知识库名称时，先调用本工具查找。',
+    parameters: { query: { type: 'string', description: '按知识库名称或空间名称关键词过滤。' } }, output,
+    async execute(args, exec) {
+      exec.signal.throwIfAborted()
+      const items = await core.catalog('knowledge-bases')
+      const q = args.query?.trim().toLowerCase() ?? ''
+      const knowledge_bases = items
+        .filter(item => {
+          if (!q) return true
+          return [item.name, item.tenant_name, item.knowledge_base_id].filter((v): v is string => typeof v === 'string').join(' ').toLowerCase().includes(q)
+        })
+        .map(item => ({
+          knowledge_base_id: item.knowledge_base_id,
+          tenant_id: item.tenant_id,
+          tenant_name: item.tenant_name,
+          name: item.name,
+        }))
+      return JSON.stringify({ knowledge_bases })
+    },
+  })))
+  ctx.effect(() => ctx.tools.register(defineTool({
+    name: 'opc_knowledge_search', description: '检索企业知识库；支持单轮 @ 多个知识库联合检索，也支持跨轮沿用最近 @ 的知识库；knowledge_base_id 支持传中文名。再用 opc_knowledge_read 读取命中正文并注明文档名。',
     parameters: { query: { type: 'string', required: true }, space: { type: 'string' }, knowledge_base_id: { type: 'string' } },
     output,
     async execute(args, exec) {
-      return JSON.stringify(await knowledge(exec, '知识库搜索', (session, turn) => core.search(session, turn, args.query, args.space, args.knowledge_base_id)))
+      return JSON.stringify(await knowledge(exec, '知识库搜索', (session, turn) => core.search(session, turn, args.query, args.space, args.knowledge_base_id), args.knowledge_base_id))
     },
   })))
   ctx.effect(() => ctx.tools.register(defineTool({

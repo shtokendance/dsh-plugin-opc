@@ -1,12 +1,14 @@
 import { ContextStore, OpcError } from './context.ts'
 
 interface Scope { tenantId: string; knowledgeBaseId: string; epoch: number }
-interface Turn extends Scope { hits: Set<string> }
+interface Turn { scopes: Scope[]; epoch: number; hits: Set<string> }
+interface SessionHit { tenantId: string; knowledgeBaseId?: string; epoch: number }
 
 export class KnowledgeScopes {
   #pins = new Map<string, Scope>()
   #turns = new Map<string, Map<string, Turn>>()
   #hitTenants = new Map<string, Map<string, Map<string, string>>>()
+  #sessionHits = new Map<string, Map<string, SessionHit>>()
   constructor(private readonly contexts: ContextStore) {}
   pin(session: string, scope: { tenantId: string; knowledgeBaseId: string; contextId: string } | null): void {
     if (!scope) { this.#pins.delete(session); return }
@@ -19,9 +21,10 @@ export class KnowledgeScopes {
     return Object.fromEntries([...this.#pins].filter(([, scope]) => scope.epoch === this.contexts.epoch).map(([session, scope]) => [session, { tenantId: scope.tenantId, knowledgeBaseId: scope.knowledgeBaseId }]))
   }
   begin(session: string, turn: string, prompt = ''): void {
-    let scope = this.#pins.get(session)
+    const pinned = this.#pins.get(session)
     const refs = new Set(Array.from(prompt.matchAll(/\[OPC 知识库\]\(opc-kb:([^)]+)\)/g), match => match[1]))
-    if (refs.size > 1) throw new OpcError('MULTIPLE_KNOWLEDGE_BASES', '每轮提问请选择一个知识库')
+    const parsedScopes: Scope[] = []
+    const seen = new Set<string>()
     for (const ref of refs) {
       const triple = /^([a-f0-9]{32})\/([^/]+)\/([^/]+)$/.exec(ref)
       const pair = !triple ? /^([a-f0-9]{32})\/([^/]+)$/.exec(ref) : null
@@ -31,31 +34,53 @@ export class KnowledgeScopes {
       const tenantId = triple ? decodeURIComponent(triple[2]) : snapshot.context.tenant
       const knowledgeBaseId = decodeURIComponent(triple ? triple[3] : pair![2])
       if (!snapshot.context.spaces.includes(tenantId)) throw new OpcError('SPACE_FORBIDDEN')
-      scope = { tenantId, knowledgeBaseId, epoch: snapshot.epoch }
+      const key = `${tenantId}\0${knowledgeBaseId}`
+      if (!seen.has(key)) {
+        seen.add(key)
+        parsedScopes.push({ tenantId, knowledgeBaseId, epoch: snapshot.epoch })
+      }
     }
+    const scopes = parsedScopes.length > 0 ? parsedScopes : (pinned && pinned.epoch === this.contexts.epoch ? [pinned] : [])
     this.#hitTenants.get(session)?.delete(turn)
-    if (!scope || scope.epoch !== this.contexts.epoch) { this.#turns.get(session)?.delete(turn); return }
+    if (scopes.length === 0) { this.#turns.get(session)?.delete(turn); return }
     const turns = this.#turns.get(session) ?? new Map<string, Turn>()
-    turns.set(turn, { ...scope, hits: new Set() })
+    turns.set(turn, { scopes, epoch: scopes[0].epoch, hits: new Set() })
     this.#turns.set(session, turns)
   }
-  scope(session: string, turn: string): Turn | undefined {
+  scopesOf(session: string, turn: string): Scope[] {
     this.contexts.capture()
-    const scope = this.#turns.get(session)?.get(turn)
-    if (scope && scope.epoch !== this.contexts.epoch) throw new OpcError('CONTEXT_CHANGED')
-    return scope
+    const current = this.#turns.get(session)?.get(turn)
+    if (current && current.epoch !== this.contexts.epoch) throw new OpcError('CONTEXT_CHANGED')
+    return current ? current.scopes : []
   }
-  searchParams(session: string, turn: string, space?: string, knowledgeBaseId?: string) {
-    const scope = this.scope(session, turn)
-    if (scope && ((space && space !== scope.tenantId) || (knowledgeBaseId && knowledgeBaseId !== scope.knowledgeBaseId))) throw new OpcError('SCOPE_MISMATCH')
-    if (scope) return { tenant_id: scope.tenantId, knowledge_base_id: scope.knowledgeBaseId }
+  scope(session: string, turn: string): (Scope & { hits: Set<string> }) | undefined {
+    this.contexts.capture()
+    const current = this.#turns.get(session)?.get(turn)
+    if (current && current.epoch !== this.contexts.epoch) throw new OpcError('CONTEXT_CHANGED')
+    if (!current || current.scopes.length === 0) return undefined
+    return { ...current.scopes[0], hits: current.hits }
+  }
+  searchTargets(session: string, turn: string, space?: string, knowledgeBaseId?: string): Array<{ tenant_id: string; knowledge_base_id?: string }> | { all_spaces: true } {
+    const scopes = this.scopesOf(session, turn)
+    if (scopes.length > 0) {
+      const matched = scopes.filter(s => (!space || s.tenantId === space) && (!knowledgeBaseId || s.knowledgeBaseId === knowledgeBaseId))
+      if (matched.length === 0) throw new OpcError('SCOPE_MISMATCH')
+      return matched.map(s => ({ tenant_id: s.tenantId, knowledge_base_id: s.knowledgeBaseId }))
+    }
     if (space || knowledgeBaseId) {
-      return { tenant_id: space ?? this.contexts.capture().context.tenant, knowledge_base_id: knowledgeBaseId }
+      return [{ tenant_id: space ?? this.contexts.capture().context.tenant, knowledge_base_id: knowledgeBaseId }]
     }
     return { all_spaces: true as const }
   }
-  recordHits(session: string, turn: string, hits: (string | { id: string; tenantId?: string })[]): void {
-    const scope = this.scope(session, turn)
+  searchParams(session: string, turn: string, space?: string, knowledgeBaseId?: string) {
+    const targets = this.searchTargets(session, turn, space, knowledgeBaseId)
+    if ('all_spaces' in targets) return targets
+    return targets[0]
+  }
+  recordHits(session: string, turn: string, hits: (string | { id: string; tenantId?: string; knowledgeBaseId?: string })[]): void {
+    this.contexts.capture()
+    const current = this.#turns.get(session)?.get(turn)
+    if (current && current.epoch !== this.contexts.epoch) throw new OpcError('CONTEXT_CHANGED')
     let sessionMap = this.#hitTenants.get(session)
     if (!sessionMap) {
       sessionMap = new Map()
@@ -66,27 +91,52 @@ export class KnowledgeScopes {
       turnMap = new Map()
       sessionMap.set(turn, turnMap)
     }
+    let sessionHitMap = this.#sessionHits.get(session)
+    if (!sessionHitMap) {
+      sessionHitMap = new Map()
+      this.#sessionHits.set(session, sessionHitMap)
+    }
+    const defaultScope = current?.scopes[0]
     for (const hit of hits) {
       const id = typeof hit === 'string' ? hit : hit.id
-      scope?.hits.add(id)
-      if (typeof hit !== 'string' && hit.tenantId) turnMap.set(id, hit.tenantId)
+      current?.hits.add(id)
+      const tenantId = (typeof hit !== 'string' ? hit.tenantId : undefined) ?? defaultScope?.tenantId
+      const kbId = (typeof hit !== 'string' ? hit.knowledgeBaseId : undefined) ?? defaultScope?.knowledgeBaseId
+      if (tenantId) {
+        turnMap.set(id, tenantId)
+        sessionHitMap.set(id, { tenantId, knowledgeBaseId: kbId, epoch: this.contexts.epoch })
+      } else {
+        sessionHitMap.set(id, { tenantId: this.contexts.capture().context.tenant, knowledgeBaseId: kbId, epoch: this.contexts.epoch })
+      }
     }
   }
   hitTenant(session: string, turn: string, id: string): string | undefined {
-    return this.#hitTenants.get(session)?.get(turn)?.get(id)
+    const fromTurn = this.#hitTenants.get(session)?.get(turn)?.get(id)
+    if (fromTurn) return fromTurn
+    const fromSession = this.#sessionHits.get(session)?.get(id)
+    if (fromSession && fromSession.epoch === this.contexts.epoch) return fromSession.tenantId
+    return undefined
   }
   assertReadable(session: string, turn: string, id: string): void {
-    const scope = this.scope(session, turn)
-    if (scope && !scope.hits.has(id)) {
-      if (scope.hits.size === 0 || id === scope.knowledgeBaseId) {
-        throw new OpcError('SCOPE_MISMATCH', '限定知识库模式下必须先调用 opc_knowledge_search 检索并获取命中文档的 knowledge_id，不能直接调用 opc_knowledge_read 或传入知识库 ID')
-      }
-      throw new OpcError('SCOPE_MISMATCH')
+    const scopes = this.scopesOf(session, turn)
+    if (scopes.length === 0) return
+    const current = this.#turns.get(session)?.get(turn)
+    if (current?.hits.has(id)) return
+    const fromSession = this.#sessionHits.get(session)?.get(id)
+    if (fromSession && fromSession.epoch === this.contexts.epoch) {
+      const allowed = scopes.some(s => s.tenantId === fromSession.tenantId && (!fromSession.knowledgeBaseId || s.knowledgeBaseId === fromSession.knowledgeBaseId))
+      if (allowed) return
     }
+    if (!current || current.hits.size === 0 || scopes.some(s => id === s.knowledgeBaseId)) {
+      throw new OpcError('SCOPE_MISMATCH', '限定知识库模式下必须先调用 opc_knowledge_search 检索并获取命中文档的 knowledge_id，不能直接调用 opc_knowledge_read 或传入知识库 ID')
+    }
+    throw new OpcError('SCOPE_MISMATCH')
   }
   verifyDocument(session: string, turn: string, tenant: string, knowledgeBaseId: string): void {
-    const scope = this.scope(session, turn)
-    if (scope && (scope.tenantId !== tenant || scope.knowledgeBaseId !== knowledgeBaseId)) throw new OpcError('SCOPE_MISMATCH')
+    const scopes = this.scopesOf(session, turn)
+    if (scopes.length > 0 && !scopes.some(s => s.tenantId === tenant && s.knowledgeBaseId === knowledgeBaseId)) {
+      throw new OpcError('SCOPE_MISMATCH')
+    }
   }
   end(session: string, turn: string): void {
     this.#turns.get(session)?.delete(turn)
@@ -96,5 +146,6 @@ export class KnowledgeScopes {
     this.#pins.clear()
     this.#turns.clear()
     this.#hitTenants.clear()
+    this.#sessionHits.clear()
   }
 }

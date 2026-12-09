@@ -7,32 +7,42 @@ import type { InputTriggerServiceContract, InputTriggerSource } from '@deepseek-
 import type { AuthState, OpcApi, Resource } from './api.ts'
 
 export function registerMentions(ctx: Context, api: OpcApi) {
+  let kbCache: { contextId: string; expiresAt: number; rows: Resource[] } | undefined
+  const loadKnowledgeBases = async (ctxId: string): Promise<Resource[]> => {
+    const now = Date.now()
+    if (kbCache && kbCache.contextId === ctxId && now < kbCache.expiresAt) return kbCache.rows
+    const parsed = JSON.parse(await api.listKnowledgeBases('')) as Resource[] | { items?: Resource[] }
+    const rows: Resource[] = Array.isArray(parsed) ? parsed : (parsed.items ?? [])
+    kbCache = { contextId: ctxId, expiresAt: now + 30_000, rows }
+    return rows
+  }
   const source: InputTriggerSource = {
     name: 'OPC 知识库', trigger: '@',
     async candidates(_session, { query, signal, quoted }) {
       if (quoted || signal.aborted) return []
       const state: AuthState = JSON.parse(await api.state())
       if (!state.context || state.knowledgeMentionScopeVersion !== 1) return []
-      const term = query.replace(/^opc\s*/i, '')
-      const parsed = JSON.parse(await api.listKnowledgeBases(term)) as Resource[] | { items?: Resource[] }
-      const rows: Resource[] = Array.isArray(parsed) ? parsed : (parsed.items ?? [])
+      const term = query.replace(/^opc\s*/i, '').trim().toLowerCase()
+      const allRows = await loadKnowledgeBases(state.context.contextId)
       const after: AuthState = JSON.parse(await api.state())
       if (signal.aborted || after.knowledgeMentionScopeVersion !== 1 || after.context?.contextId !== state.context.contextId) return []
       const multiSpace = state.context.spaces.length > 1
       const spaceNames = new Map((state.context.spacesDetail ?? []).map(space => [space.id, space.name]))
-      return rows.filter(row => row.knowledge_base_id && state.context!.spaces.includes(row.tenant_id)).map(row => {
+      return allRows.filter(row => row.knowledge_base_id && state.context!.spaces.includes(row.tenant_id)).flatMap(row => {
         const ownerId = row.source_tenant_id || row.tenant_id
         const isShared = ownerId !== row.tenant_id
         const ownerName = isShared ? row.source_tenant_name : row.tenant_name
         const ownerSpace = ownerName && ownerName !== ownerId ? ownerName : spaceNames.get(ownerId)
         const displayLabel = ownerSpace && ownerSpace !== ownerId && (multiSpace || isShared) ? `${row.name}（${ownerSpace}）` : row.name
-        return {
-          name: ['opc', row.name, ownerSpace].filter(Boolean).join(' '),
+        const searchName = ['opc', row.name, ownerSpace].filter(Boolean).join(' ')
+        if (term && !searchName.toLowerCase().includes(term)) return []
+        return [{
+          name: searchName,
           label: displayLabel,
           section: translate(getActiveClientLocale(), 'common.module.knowledge'),
           icon: OpcIcon,
           value: `opc-kb:${state.context!.contextId}/${encodeURIComponent(row.tenant_id)}/${encodeURIComponent(row.knowledge_base_id!)}`,
-        }
+        }]
       })
     },
     onPick({ candidate }) {

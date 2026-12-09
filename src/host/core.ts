@@ -13,6 +13,7 @@ export class OpcCore extends EventEmitter {
   readonly mcp: McpBridge
   #mcpServiceTenants = new Map<string, string>()
   #mcpServiceNames = new Map<string, string>()
+  #mcpServicesCache?: { epoch: number; expiresAt: number; payload: Record<string, unknown> }
   constructor(readonly auth: AuthManager, home: string) {
     super()
     this.installer = new SkillInstaller(home)
@@ -25,7 +26,7 @@ export class OpcCore extends EventEmitter {
     this.mcp = new McpBridge(auth)
     let epoch = auth.contexts.epoch
     auth.on('change', () => {
-      if (epoch !== auth.contexts.epoch) { epoch = auth.contexts.epoch; this.scopes.clear(); this.#mcpServiceTenants.clear(); this.#mcpServiceNames.clear(); this.emit('skills-changed') }
+      if (epoch !== auth.contexts.epoch) { epoch = auth.contexts.epoch; this.scopes.clear(); this.#mcpServiceTenants.clear(); this.#mcpServiceNames.clear(); this.#mcpServicesCache = undefined; this.emit('skills-changed') }
       this.emit('change')
     })
   }
@@ -55,8 +56,11 @@ export class OpcCore extends EventEmitter {
   async knowledgeDirectory(q = '') {
     return this.resourceDirectory('knowledge-bases', q)
   }
-  async listMcpServices(): Promise<Record<string, unknown>> {
+  async listMcpServices(forceRefresh = false): Promise<Record<string, unknown>> {
     const captured = this.auth.contexts.capture()
+    if (!forceRefresh && this.#mcpServicesCache && this.#mcpServicesCache.epoch === captured.epoch && Date.now() < this.#mcpServicesCache.expiresAt) {
+      return this.#mcpServicesCache.payload
+    }
     const spaceNames = new Map((captured.context.spacesDetail ?? []).map(item => [item.id, item.name]))
     const body = await this.request('/integration/v1/mcp/services?include_schema=true&all_spaces=true')
     captured.assertCurrent()
@@ -126,7 +130,9 @@ export class OpcCore extends EventEmitter {
       if (id && !this.#mcpServiceTenants.has(id)) this.#mcpServiceTenants.set(id, tid)
       if (id && svcName && !this.#mcpServiceNames.has(id)) this.#mcpServiceNames.set(id, svcName)
     }
-    return { ...body, data: { services: deduped } }
+    const resultPayload = { ...body, data: { services: deduped } }
+    this.#mcpServicesCache = { epoch: captured.epoch, expiresAt: Date.now() + 20_000, payload: resultPayload }
+    return resultPayload
   }
   private async resourceDirectory(kind: 'skills' | 'knowledge-bases', q: string) {
     const captured = this.auth.contexts.capture()
@@ -177,10 +183,39 @@ export class OpcCore extends EventEmitter {
     await this.installer.install(captured.context, { ...input, tenantId: tenant, name: item.name, version: item.version ?? '', headerSha256: archive.sha256, bytes: archive.bytes }, captured.assertCurrent)
     this.emit('skills-changed')
   }
+  private async resolveKnowledgeBaseTarget(space?: string, knowledgeBaseId?: string): Promise<{ tenant_id: string; knowledge_base_id?: string }> {
+    const captured = this.auth.contexts.capture()
+    if (!knowledgeBaseId) {
+      return { tenant_id: space ?? captured.context.tenant }
+    }
+    const items = await this.catalog('knowledge-bases')
+    captured.assertCurrent()
+    const scoped = space ? items.filter(item => item.tenant_id === space) : items
+    const exactId = scoped.filter(item => item.knowledge_base_id === knowledgeBaseId)
+    if (exactId.length === 1) {
+      return { tenant_id: exactId[0].tenant_id, knowledge_base_id: exactId[0].knowledge_base_id }
+    }
+    if (exactId.length > 1) {
+      const names = exactId.map(item => `${item.name}（空间 ${item.tenant_name ?? item.tenant_id}）`).join('、')
+      throw new OpcError('SCOPE_MISMATCH', `匹配到多个知识库：${names}，请指定 space。`)
+    }
+    const needle = knowledgeBaseId.trim().toLowerCase()
+    const exactName = scoped.filter(item => item.name.trim().toLowerCase() === needle)
+    const fuzzyName = !exactName.length ? scoped.filter(item => item.name.toLowerCase().includes(needle)) : []
+    const matches = exactName.length ? exactName : fuzzyName
+    if (matches.length === 1) {
+      return { tenant_id: matches[0].tenant_id, knowledge_base_id: matches[0].knowledge_base_id }
+    }
+    if (matches.length > 1) {
+      const names = matches.slice(0, 6).map(item => `${item.name}（空间 ${item.tenant_name ?? item.tenant_id}）`).join('、')
+      throw new OpcError('SCOPE_MISMATCH', `匹配到多个知识库：${names}，请提供更精确的名称或指定 space。`)
+    }
+    return { tenant_id: space ?? captured.context.tenant, knowledge_base_id: knowledgeBaseId }
+  }
   async search(session: string, turn: string, query: string, space?: string, knowledgeBaseId?: string) {
     const captured = this.auth.contexts.capture()
-    const scope = this.scopes.searchParams(session, turn, space, knowledgeBaseId)
-    if ('all_spaces' in scope) {
+    const targets = this.scopes.searchTargets(session, turn, space, knowledgeBaseId)
+    if ('all_spaces' in targets) {
       const result = await this.request('/integration/v1/knowledge/search', { query, all_spaces: true, include_shared: true })
       captured.assertCurrent()
       if (!Array.isArray(result.results)) throw new OpcError('INVALID_PLATFORM_RESPONSE')
@@ -188,38 +223,60 @@ export class OpcCore extends EventEmitter {
         if (!hit || typeof hit !== 'object' || typeof hit.knowledge_id !== 'string') throw new OpcError('INVALID_PLATFORM_RESPONSE')
         const hitTenant = String(hit.tenant_id ?? hit.source_tenant ?? '')
         if (!hitTenant || !captured.context.spaces.includes(hitTenant)) throw new OpcError('SCOPE_MISMATCH')
-        return { id: hit.knowledge_id as string, tenantId: hitTenant }
+        const kbId = typeof hit.knowledge_base_id === 'string' ? hit.knowledge_base_id : undefined
+        return { id: hit.knowledge_id as string, tenantId: hitTenant, knowledgeBaseId: kbId }
       })
       this.scopes.recordHits(session, turn, hits)
       return result
     }
-    if (!captured.context.spaces.includes(scope.tenant_id)) throw new OpcError('SPACE_FORBIDDEN')
-    const scopedItem = scope.knowledge_base_id
-      ? await this.authz.knowledge(scope.tenant_id, scope.knowledge_base_id, () => this.catalog('knowledge-bases'))
-      : undefined
-    captured.assertCurrent()
-    const result = await this.request('/integration/v1/knowledge/search', { query, ...scope, include_shared: true })
-    captured.assertCurrent()
-    if (!Array.isArray(result.results)) throw new OpcError('INVALID_PLATFORM_RESPONSE')
-    const hits = result.results.map(hit => {
-      if (!hit || typeof hit !== 'object' || typeof hit.knowledge_id !== 'string') throw new OpcError('INVALID_PLATFORM_RESPONSE')
-      if ((hit.tenant_id ?? hit.source_tenant) !== scope.tenant_id ||
-        (scopedItem && (hit.knowledge_base_id !== scopedItem.knowledge_base_id || (hit.source_tenant ?? hit.tenant_id) !== (scopedItem.source_tenant_id ?? scopedItem.tenant_id)))) throw new OpcError('SCOPE_MISMATCH')
-      return { id: hit.knowledge_id as string, tenantId: scope.tenant_id }
-    })
-    this.scopes.recordHits(session, turn, hits)
-    return result
+    const turnScopes = this.scopes.scopesOf(session, turn)
+    const resolvedTargets = turnScopes.length === 0 && knowledgeBaseId
+      ? [await this.resolveKnowledgeBaseTarget(space, knowledgeBaseId)]
+      : targets
+    const mergedResults: Record<string, unknown>[] = []
+    const seenIds = new Set<string>()
+    let lastPayload: Record<string, unknown> = { results: [] }
+    for (const target of resolvedTargets) {
+      if (!captured.context.spaces.includes(target.tenant_id)) throw new OpcError('SPACE_FORBIDDEN')
+      const scopedItem = target.knowledge_base_id
+        ? await this.authz.knowledge(target.tenant_id, target.knowledge_base_id, () => this.catalog('knowledge-bases'))
+        : undefined
+      captured.assertCurrent()
+      const result = await this.request('/integration/v1/knowledge/search', { query, ...target, include_shared: true })
+      captured.assertCurrent()
+      if (!Array.isArray(result.results)) throw new OpcError('INVALID_PLATFORM_RESPONSE')
+      const hits = result.results.map(hit => {
+        if (!hit || typeof hit !== 'object' || typeof hit.knowledge_id !== 'string') throw new OpcError('INVALID_PLATFORM_RESPONSE')
+        if ((hit.tenant_id ?? hit.source_tenant) !== target.tenant_id ||
+          (scopedItem && (hit.knowledge_base_id !== scopedItem.knowledge_base_id || (hit.source_tenant ?? hit.tenant_id) !== (scopedItem.source_tenant_id ?? scopedItem.tenant_id)))) throw new OpcError('SCOPE_MISMATCH')
+        return { id: hit.knowledge_id as string, tenantId: target.tenant_id, knowledgeBaseId: target.knowledge_base_id }
+      })
+      this.scopes.recordHits(session, turn, hits)
+      lastPayload = result
+      for (const hit of result.results as Record<string, unknown>[]) {
+        const kid = String(hit.knowledge_id)
+        if (!seenIds.has(kid)) {
+          seenIds.add(kid)
+          mergedResults.push(hit)
+        }
+      }
+    }
+    return resolvedTargets.length === 1 ? lastPayload : { ...lastPayload, results: mergedResults }
   }
   async read(session: string, turn: string, knowledgeId: string, explicitTenantId?: string) {
     const captured = this.auth.contexts.capture()
     this.scopes.assertReadable(session, turn, knowledgeId)
-    const scope = this.scopes.scope(session, turn)
-    const targetTenant = scope?.tenantId ?? explicitTenantId ?? this.scopes.hitTenant(session, turn, knowledgeId) ?? captured.context.tenant
+    const turnScopes = this.scopes.scopesOf(session, turn)
+    const hitTenant = this.scopes.hitTenant(session, turn, knowledgeId)
+    const matchedScope = turnScopes.length === 1
+      ? turnScopes[0]
+      : turnScopes.find(s => s.tenantId === (explicitTenantId ?? hitTenant)) ?? turnScopes[0]
+    const targetTenant = matchedScope?.tenantId ?? explicitTenantId ?? hitTenant ?? captured.context.tenant
     if (!captured.context.spaces.includes(targetTenant)) throw new OpcError('SPACE_FORBIDDEN')
     await this.authz.session(); captured.assertCurrent()
-    const scopedItem = scope ? await this.authz.knowledge(scope.tenantId, scope.knowledgeBaseId, () => this.catalog('knowledge-bases')) : undefined
+    const scopedItem = matchedScope ? await this.authz.knowledge(matchedScope.tenantId, matchedScope.knowledgeBaseId, () => this.catalog('knowledge-bases')) : undefined
     captured.assertCurrent()
-    const result = await this.request(`/integration/v1/knowledge/${encodeURIComponent(knowledgeId)}?include_content=true&include_shared=true&tenant=${encodeURIComponent(targetTenant)}${scope ? `&knowledge_base_id=${encodeURIComponent(scope.knowledgeBaseId)}` : ''}`)
+    const result = await this.request(`/integration/v1/knowledge/${encodeURIComponent(knowledgeId)}?include_content=true&include_shared=true&tenant=${encodeURIComponent(targetTenant)}${matchedScope ? `&knowledge_base_id=${encodeURIComponent(matchedScope.knowledgeBaseId)}` : ''}`)
     captured.assertCurrent()
     const data = result.data as { knowledge_base_id?: string; content?: string } | undefined
     const tenant = result.tenant_id ?? result.source_tenant

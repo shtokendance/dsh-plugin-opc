@@ -52,6 +52,7 @@ test('chat MCP resolves the selected service and its mount alias before forwardi
     const path = new URL(String(url)).pathname
     const body = JSON.parse(String(init?.body ?? '{}'))
     if (path.endsWith('/refresh')) return Response.json({ access_token: 'access', refresh_token: 'new', expires_in: 900, subject: 'alice', spaces: ['a', 'b'], tenant: 'a' })
+    if (path.endsWith('/session')) return Response.json({ spaces: ['a', 'b'] })
     if (path.endsWith('/services')) return Response.json({ data: { services: [
       { service_id: id, name: 'Hologres', tenant_id: 'b', tools: [{ name: 'search_tables', input_schema: { type: 'object' } }, 'write'] },
       { service_id: other, name: 'Other', tenant_id: 'a', tools: ['search_tables'] },
@@ -191,6 +192,7 @@ test('chat MCP reuses latest @ mention across turns, parses opc-mcp ref in servi
     const path = new URL(String(url)).pathname
     const body = JSON.parse(String(init?.body ?? '{}'))
     if (path.endsWith('/refresh')) return Response.json({ access_token: 'access', refresh_token: 'new', expires_in: 900, subject: 'alice', spaces: ['a', 'b'], tenant: 'a' })
+    if (path.endsWith('/session')) return Response.json({ spaces: ['a', 'b'] })
     if (path.endsWith('/services')) return Response.json({ data: { services: [
       { service_id: id, name: 'Feishu', tenant_id: 'b', tools: [{ name: 'search_tables', input_schema: { type: 'object' } }, 'write'] },
       { service_id: other, name: 'Other', tenant_id: 'a', tools: ['search_tables'] },
@@ -296,6 +298,7 @@ test('MCP list_services, name matching, multi-MCP tool_name routing, list_tools 
     const path = new URL(String(url)).pathname
     const body = JSON.parse(String(init?.body ?? '{}'))
     if (path.endsWith('/refresh')) return Response.json({ access_token: 'access', refresh_token: 'new', expires_in: 900, subject: 'alice', spaces: ['a', 'b'], tenant: 'a' })
+    if (path.endsWith('/session')) return Response.json({ spaces: ['a', 'b'] })
     if (path.endsWith('/services')) return Response.json({ data: { services: [
       { service_id: feishuId, name: '飞书项目 MCP', description: '项目管理', tenant_id: 'b', tools: [{ name: 'feishu_mql', input_schema: { type: 'object' } }, { name: 'shared_ping', input_schema: { type: 'object' } }, { name: 'write', input_schema: { type: 'object' } }] },
       { service_id: holoId, name: 'Hologres 数仓', description: '数仓查询', tenant_id: 'a', tools: [{ name: 'hologres_sql', input_schema: { type: 'object' } }, { name: 'shared_ping', input_schema: { type: 'object' } }] },
@@ -358,7 +361,10 @@ test('MCP list_services, name matching, multi-MCP tool_name routing, list_tools 
     await invoke.execute({ service_id: '飞书', tool_name: 'feishu_mql', arguments: {} }, exec)
     assert.equal(calls.at(-1)?.service_id, feishuId)
 
-    await assert.rejects(invoke.execute({ service_id: 'Hologres', tool_name: 'hologres_sql', arguments: {} }, exec), { code: 'MCP_SERVICE_REQUIRED' })
+    const ambiguousErr = await invoke.execute({ service_id: 'Hologres', tool_name: 'hologres_sql', arguments: {} }, exec).catch(err => err)
+    assert.equal(ambiguousErr.code, 'MCP_SERVICE_REQUIRED')
+    assert.match(ambiguousErr.message, /Hologres 数仓/)
+    assert.match(ambiguousErr.message, /Hologres 备份仓/)
 
     await invoke.execute({ tool_name: 'feishu_mql', arguments: {} }, exec)
     assert.equal(calls.at(-1)?.service_id, feishuId)
@@ -373,5 +379,98 @@ test('MCP list_services, name matching, multi-MCP tool_name routing, list_tools 
     const unknownErr = await invoke.execute({ service_id: '飞书项目 MCP', tool_name: 'timeout_tool', arguments: {} }, exec).catch(err => err)
     assert.equal(unknownErr.code, 'INVOCATION_UNKNOWN_OUTCOME')
     assert.match(unknownErr.message, /未知|超时|重试/)
+  } finally { await auth.dispose() }
+})
+
+test('knowledge list_bases, Chinese kb name matching, multi-kb search, cross-turn reuse, and listMcpServices TTL cache', async () => {
+  const kb1 = 'kb-rd-001'
+  const kb2 = 'kb-hr-002'
+  let mcpServiceCalls = 0
+  const searchBodies: Record<string, unknown>[] = []
+  const grant: StoredGrant = { refreshToken: 'refresh', platformBaseUrl: 'https://platform.example/', lastContext: {
+    issuer: 'https://platform.example', subject: 'alice', tenant: 'a', spaces: ['a', 'b'], generation: 1,
+  } }
+  const auth = new AuthManager(new PlatformHttp('https://platform.example', 1000, async (url, init) => {
+    const u = new URL(String(url))
+    const path = u.pathname
+    const body = JSON.parse(String(init?.body ?? '{}'))
+    if (path.endsWith('/refresh')) return Response.json({ access_token: 'access', refresh_token: 'new', expires_in: 900, subject: 'alice', spaces: ['a', 'b'], tenant: 'a' })
+    if (path.endsWith('/session')) return Response.json({ spaces: ['a', 'b'] })
+    if (path.endsWith('/services')) {
+      mcpServiceCalls++
+      return Response.json({ data: { services: [{ service_id: 's1', name: 'Svc1', tenant_id: 'a', tools: [] }] } })
+    }
+    if (path.endsWith('/resources/knowledge-bases')) {
+      return Response.json({
+        items: [
+          { knowledge_base_id: kb1, name: '研发规范库', tenant_id: 'a', tenant_name: '技术中心', availability: 'available' },
+          { knowledge_base_id: kb2, name: '人力制度库', tenant_id: 'b', tenant_name: 'HR中心', availability: 'available' },
+        ],
+        total: 2,
+        complete: true,
+        includes_shared: true,
+      })
+    }
+    if (path.endsWith('/knowledge/search')) {
+      searchBodies.push(body)
+      if (body.knowledge_base_id === kb1) {
+        return Response.json({ results: [{ knowledge_id: 'doc-rd-1', knowledge_base_id: kb1, tenant_id: 'a', title: '研发规范' }] })
+      }
+      return Response.json({ results: [{ knowledge_id: 'doc-hr-1', knowledge_base_id: kb2, tenant_id: 'b', title: '休假制度' }] })
+    }
+    if (path.endsWith('/knowledge/doc-rd-1')) {
+      return Response.json({ tenant_id: 'a', source_tenant: 'a', data: { knowledge_id: 'doc-rd-1', knowledge_base_id: kb1, content: '研发规范正文' } })
+    }
+    return Response.json({})
+  }), { read: async () => grant, write: async () => {}, delete: async () => {} }, async () => {})
+  await auth.restore()
+  try {
+    const core = new OpcCore(auth, process.cwd())
+    await core.listMcpServices()
+    await core.listMcpServices()
+    assert.equal(mcpServiceCalls, 1)
+    auth.switchTenant('b')
+    await core.listMcpServices()
+    assert.equal(mcpServiceCalls, 2)
+    auth.switchTenant('a')
+
+    const tools = new Map<string, ToolDefinition>()
+    const ctxId = contextId(auth.contexts.capture().context)
+    const events: Array<{ type: string; data: { source: { kind: string }; content: Array<{ type: string; text: string }> } }> = [
+      { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: `@「研发规范库」[OPC 知识库](opc-kb:${ctxId}/a/${kb1}) @「人力制度库」[OPC 知识库](opc-kb:${ctxId}/b/${kb2}) 对比一下` }] } },
+    ]
+    let openTurnStartSeq = 0
+    const agent = { session: { id: 'kb-chat', snapshotEvents: () => events } }
+    const ctx = {
+      agents: { turnBoundaryOf: () => ({ openTurnStartSeq }) },
+      on() {},
+      effect: (callback: () => void) => callback(),
+      tools: { register: (tool: ToolDefinition) => tools.set(tool.name, tool) },
+      approval: { request: async () => 'allowed-once' },
+    } as unknown as Context
+    const exec = { agent, signal: new AbortController().signal } as unknown as ToolRunContext
+    registerTools(ctx, core)
+
+    const listBases = tools.get('opc_knowledge_list_bases')
+    assert.ok(listBases)
+    const basesFiltered = JSON.parse(String(await listBases.execute({ query: '研发' }, exec)))
+    assert.equal(basesFiltered.knowledge_bases.length, 1)
+    assert.equal(basesFiltered.knowledge_bases[0].knowledge_base_id, kb1)
+
+    const searchTool = tools.get('opc_knowledge_search')!
+    const readTool = tools.get('opc_knowledge_read')!
+    const multiRes = JSON.parse(String(await searchTool.execute({ query: '规范' }, exec)))
+    assert.equal(multiRes.results.length, 2)
+
+    events.push({ type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '详细读一下研发规范那篇' }] } })
+    openTurnStartSeq = 1
+    const readRes = JSON.parse(String(await readTool.execute({ knowledge_id: 'doc-rd-1' }, exec)))
+    assert.equal(readRes.data.content, '研发规范正文')
+
+    events.push({ type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '去人力制度库查一下请假' }] } })
+    openTurnStartSeq = 2
+    const byNameRes = JSON.parse(String(await searchTool.execute({ query: '请假', knowledge_base_id: '人力制度库' }, exec)))
+    assert.equal(byNameRes.results[0].knowledge_id, 'doc-hr-1')
+    assert.equal(searchBodies.at(-1)?.knowledge_base_id, kb2)
   } finally { await auth.dispose() }
 })
