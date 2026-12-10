@@ -1,5 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { build } from 'esbuild'
 import {
   attachKnowledgeReadReferenceUrl,
   attachKnowledgeSearchReferenceUrls,
@@ -73,4 +78,58 @@ test('attachKnowledgeSearchReferenceUrls and attachKnowledgeReadReferenceUrl inj
     readPayload.reference_url,
     'workopc://knowledge?knowledge_id=doc-2&tenant=t2&knowledge_base_id=kb-2',
   )
+})
+
+test('Panel renders without run initialization TDZ error', async () => {
+  const dir = await mkdtemp(join(process.cwd(), '.tmp-panel-tdz-'))
+  try {
+    const outFile = join(dir, 'panel.mjs')
+    await build({
+      entryPoints: ['src/client/Panel.tsx'],
+      bundle: true,
+      format: 'esm',
+      platform: 'node',
+      outfile: outFile,
+      loader: { '.png': 'dataurl', '.jpg': 'dataurl', '.woff2': 'dataurl' },
+      external: ['react', 'react-dom', 'react-dom/server', '@deepseek-ai/*'],
+    })
+    const { Panel } = await import(outFile)
+    const html = renderToStaticMarkup(
+      React.createElement(Panel, {
+        api: {} as never,
+        sessionId: 's1',
+        navigationRevision: 0,
+      }),
+    )
+    assert.ok(html.length > 0)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('isValidEnvKey validates environment variable names', async () => {
+  const dir = await mkdtemp(join(process.cwd(), '.tmp-env-key-'))
+  try {
+    const outFile = join(dir, 'apps-panel.mjs')
+    await build({
+      entryPoints: ['src/client/AppsPanel.tsx'],
+      bundle: true,
+      format: 'esm',
+      platform: 'node',
+      outfile: outFile,
+      loader: { '.png': 'dataurl', '.jpg': 'dataurl', '.woff2': 'dataurl' },
+      external: ['react', 'react-dom', 'react-dom/server', '@deepseek-ai/*'],
+    })
+    const mod = await import(outFile)
+    assert.equal(typeof mod.isValidEnvKey, 'function')
+    assert.equal(mod.isValidEnvKey('PORT'), true)
+    assert.equal(mod.isValidEnvKey('APP_URL_2'), true)
+    assert.equal(mod.isValidEnvKey('_PRIVATE'), true)
+    assert.equal(mod.isValidEnvKey(''), false)
+    assert.equal(mod.isValidEnvKey('1ABC'), false)
+    assert.equal(mod.isValidEnvKey('BAD-KEY'), false)
+    assert.equal(mod.isValidEnvKey('A B'), false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
