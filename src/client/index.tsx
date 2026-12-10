@@ -18,7 +18,8 @@ import type { OpcApi } from './api.ts'
 import { registerAnalysisNavigation } from './app-analysis-navigation.tsx'
 import { OPC_MAIN_PANEL_SESSION_ID } from '../delivery-conversation.ts'
 import { bindDshLocaleRuntime, getActiveClientLocale, LocaleProvider, translate, type DshLocaleRuntime } from './i18n.tsx'
-import { modules, readWorkbenchPage, workbenchKind, type ModuleKind } from './Workbench.tsx'
+import { parseWorkopcKnowledgeLink } from '../knowledge-link.ts'
+import { modules, readWorkbenchKnowledgeTarget, readWorkbenchPage, workbenchKind, type ModuleKind } from './Workbench.tsx'
 import { getWorkbenchName, setWorkbenchName, subscribeWorkbenchName, useWorkbenchName } from './workbench-name.ts'
 
 function WorkbenchTabTitle() {
@@ -33,7 +34,13 @@ function WorkbenchBody({ useTabInfo, ...props }: WorkbenchBodyProps) {
   const { tab } = useTabInfo()
   return (
     <LocaleProvider>
-      <Panel {...props} requestedPage={readWorkbenchPage(tab.navigation.params)} navigationRevision={tab.navigation.revision} visible={tab.visible} />
+      <Panel
+        {...props}
+        requestedPage={readWorkbenchPage(tab.navigation.params)}
+        requestedKnowledge={readWorkbenchKnowledgeTarget(tab.navigation.params)}
+        navigationRevision={tab.navigation.revision}
+        visible={tab.visible}
+      />
     </LocaleProvider>
   )
 }
@@ -171,6 +178,27 @@ function registerPanels(ctx: Context): void {
     )) as never)))
   }
   const prepareAnalysisNavigation = registerAnalysisNavigation(ctx, api)
+  ctx.effect(() => {
+    if (typeof window === 'undefined') return () => {}
+    const onOpenLink = (event: Event) => {
+      const detail = (event as CustomEvent<{ url?: unknown; sessionId?: unknown }>).detail
+      if (!detail || typeof detail.url !== 'string') return
+      const target = parseWorkopcKnowledgeLink(detail.url)
+      if (!target) return
+      const sidebar = ctx.get('sidebarRight')
+      if (!sidebar) return
+      sidebar.openTab(workbenchKind, {
+        params: {
+          opcPage: 'knowledge',
+          knowledgeId: target.knowledgeId,
+          ...(target.tenantId ? { tenantId: target.tenantId } : {}),
+          ...(target.knowledgeBaseId ? { knowledgeBaseId: target.knowledgeBaseId } : {}),
+        },
+      })
+    }
+    window.addEventListener('workopc:open-link', onOpenLink)
+    return () => { window.removeEventListener('workopc:open-link', onOpenLink) }
+  }, 'opc: knowledge reference link listener')
   void api.opcConfigGet?.().then(raw => {
     const cfg = JSON.parse(raw) as { workbench_name?: string }
     if (cfg.workbench_name) setWorkbenchName(cfg.workbench_name)

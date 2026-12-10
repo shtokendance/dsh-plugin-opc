@@ -3,6 +3,7 @@ import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import { OpcCore } from './core.ts'
+import { attachKnowledgeReadReferenceUrl, attachKnowledgeSearchReferenceUrls } from '../knowledge-link.ts'
 import { contextId, OpcError } from './context.ts'
 import { KnowledgeToolFailures } from './knowledge-tool-failures.ts'
 import { resolveMcpTarget } from './mcp-target.ts'
@@ -138,18 +139,20 @@ export function registerTools(ctx: Context, core: OpcCore): void {
     },
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'opc_knowledge_search', description: '检索企业知识库；支持单轮 @ 多个知识库联合检索，也支持跨轮沿用最近 @ 的知识库；knowledge_base_id 支持传中文名。再用 opc_knowledge_read 读取命中正文并注明文档名。',
+    name: 'opc_knowledge_search', description: '检索企业知识库；支持单轮 @ 多个知识库联合检索，也支持跨轮沿用最近 @ 的知识库；knowledge_base_id 支持传中文名。再用 opc_knowledge_read 读取命中正文并注明文档名；引用参考文档时使用返回中的 reference_url 写成 [文档标题](reference_url)，不要自行编造链接。',
     parameters: { query: { type: 'string', required: true }, space: { type: 'string' }, knowledge_base_id: { type: 'string' } },
     output,
     async execute(args, exec) {
-      return JSON.stringify(await knowledge(exec, '知识库搜索', (session, turn, implicitCarryover) => core.search(session, turn, args.query, args.space, args.knowledge_base_id, implicitCarryover ? { allowFallbackAllSpaces: true } : undefined), args.knowledge_base_id, args.space))
+      const result = await knowledge(exec, '知识库搜索', (session, turn, implicitCarryover) => core.search(session, turn, args.query, args.space, args.knowledge_base_id, implicitCarryover ? { allowFallbackAllSpaces: true } : undefined), args.knowledge_base_id, args.space)
+      return JSON.stringify(attachKnowledgeSearchReferenceUrls(result))
     },
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'opc_knowledge_read', description: '读取企业知识文档；必须先调用 opc_knowledge_search 检索并传入命中结果里的文档 knowledge_id，不能传入知识库 ID。',
+    name: 'opc_knowledge_read', description: '读取企业知识文档；必须先调用 opc_knowledge_search 检索并传入命中结果里的文档 knowledge_id，不能传入知识库 ID。引用该文档作为参考时，请使用返回结果中的 reference_url 写成 [文档标题](reference_url)，不要自行编造其他 URL。',
     parameters: { knowledge_id: { type: 'string', required: true }, space: { type: 'string' } }, output,
     async execute(args, exec) {
-      return JSON.stringify(await knowledge(exec, '知识库正文读取', (session, turn) => core.read(session, turn, args.knowledge_id, args.space)))
+      const result = await knowledge(exec, '知识库正文读取', (session, turn) => core.read(session, turn, args.knowledge_id, args.space))
+      return JSON.stringify(attachKnowledgeReadReferenceUrl(result, args.knowledge_id, args.space))
     },
   })))
   const mcpServiceParameters = { service_id: { type: 'string', description: '可传服务中文名、平台服务 ID 或 opc- 别名。仅使用一个服务或沿用会话内唯一匹配的 MCP 时可省略。' },

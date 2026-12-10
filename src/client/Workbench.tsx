@@ -3,6 +3,7 @@ import type { OpcApi } from './api.ts'
 import { AppIcon, type AppIconName } from './AppIcon.tsx'
 import { getModuleLabel, OpcIcon, type BrandModuleKind } from './branding.tsx'
 import { useI18n, type MessageKey } from './i18n.tsx'
+import type { KnowledgeReferenceTarget } from '../knowledge-link.ts'
 import { useWorkbenchName } from './workbench-name.ts'
 
 export const workbenchKind = 'opc-workbench'
@@ -11,7 +12,12 @@ export type PanelKind = 'home' | ModuleKind
 
 declare module '@deepseek-ai/dsh-client-ui-sidebar-right/client' {
   interface SidebarRightTabParamsMap {
-    'opc-workbench': { opcPage: PanelKind }
+    'opc-workbench': {
+      opcPage: PanelKind
+      knowledgeId?: string
+      tenantId?: string
+      knowledgeBaseId?: string
+    }
   }
 }
 
@@ -62,6 +68,20 @@ const pages = [{ kind: 'home', labelKey: 'workbench.page.home', icon: 'home' } a
 export function readWorkbenchPage(params: unknown): PanelKind | undefined {
   if (!params || typeof params !== 'object' || !('opcPage' in params)) return undefined
   return pages.find(page => page.kind === params.opcPage)?.kind
+}
+
+export function readWorkbenchKnowledgeTarget(params: unknown): KnowledgeReferenceTarget | undefined {
+  if (!params || typeof params !== 'object') return undefined
+  const record = params as Record<string, unknown>
+  const knowledgeId = typeof record.knowledgeId === 'string' && record.knowledgeId.trim() ? record.knowledgeId.trim() : undefined
+  if (!knowledgeId) return undefined
+  const tenantId = typeof record.tenantId === 'string' && record.tenantId.trim() ? record.tenantId.trim() : undefined
+  const knowledgeBaseId = typeof record.knowledgeBaseId === 'string' && record.knowledgeBaseId.trim() ? record.knowledgeBaseId.trim() : undefined
+  return {
+    knowledgeId,
+    ...(tenantId ? { tenantId } : {}),
+    ...(knowledgeBaseId ? { knowledgeBaseId } : {}),
+  }
 }
 
 export function WorkbenchNavigation({ kind, onSelect }: { kind: PanelKind; onSelect: (kind: PanelKind) => void }) {
