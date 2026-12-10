@@ -4,6 +4,7 @@ import { OpcCore } from './core.ts'
 import { contextId, ContextStore, OpcError } from './context.ts'
 import type { RequestApproval } from './mcp.ts'
 
+const MAX_MCP_TOOL_CALL_TIMEOUT_MS = 2_147_483_647
 export function mcpMountName(id: string): string { return `opc-${createHash('sha256').update(id).digest('hex').slice(0, 16)}` }
 interface Registration { toolCallTimeoutMs: number; transport: 'streamable-http'; url: string; headers: Record<string, string> }
 interface Mounted { epoch: number; server: Server; dispose: () => void }
@@ -134,7 +135,7 @@ export class ManagedMcpMounts {
       const address = server.address()
       if (!address || typeof address === 'string') throw new OpcError('MCP_LISTEN_FAILED')
       if (this.#mounts.has(serviceId)) { server.close(); return }
-      const dispose = this.register(mcpMountName(serviceId), { toolCallTimeoutMs: 125_000, transport: 'streamable-http', url: `http://127.0.0.1:${address.port}/mcp`, headers: { Authorization: `Bearer ${secret}` } })
+      const dispose = this.register(mcpMountName(serviceId), { toolCallTimeoutMs: MAX_MCP_TOOL_CALL_TIMEOUT_MS, transport: 'streamable-http', url: `http://127.0.0.1:${address.port}/mcp`, headers: { Authorization: `Bearer ${secret}` } })
       this.#mounts.set(serviceId, { server, dispose, epoch: captured.epoch }); this.core.emit('change')
     } catch (error) { server.close(); throw error }
   }

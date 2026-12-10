@@ -18,6 +18,7 @@ function mcpErrorMessage(code: string): string | undefined {
     case 'MCP_INVOCATION_CANCELLED': return 'MCP 工具调用已取消。'
     case 'MCP_OAUTH_REQUIRED': return '该 MCP 服务需要额外的 OAuth 授权，请先在工作台完成授权后再试。'
     case 'SPACE_FORBIDDEN': return '当前账号无权访问目标空间的 MCP 服务，请核对所选空间或重新 @ 选择服务。'
+    case 'DECISION_CONFLICT': return 'MCP 审批状态已变更或已过期，请重新发起调用。'
     default: return undefined
   }
 }
@@ -46,48 +47,95 @@ export class McpBridge {
     const captured = this.auth.contexts.capture(input.contextId)
     const targetTenant = input.tenantId || captured.context.tenant
     if (!captured.context.spaces.includes(targetTenant)) throw new OpcError('SPACE_FORBIDDEN', mcpErrorMessage('SPACE_FORBIDDEN'))
-    const combined = AbortSignal.any([captured.signal, AbortSignal.timeout(this.options.timeoutMs), ...(signal ? [signal] : [])])
+    const cancelSignal = AbortSignal.any([captured.signal, ...(signal ? [signal] : [])])
+    const makeExecSignal = () => AbortSignal.any([captured.signal, AbortSignal.timeout(this.options.timeoutMs), ...(signal ? [signal] : [])])
+    let phaseSignal: AbortSignal = makeExecSignal()
     const tenant = encodeURIComponent(targetTenant)
     let submitted = false
-    const request = async (path: string, body?: unknown) => {
-      combined.throwIfAborted(); captured.assertCurrent()
-      const token = await this.auth.token(); captured.assertCurrent(); combined.throwIfAborted()
-      return this.auth.http.request(path, { body, token, signal: combined })
+    const request = async (path: string, activeSignal: AbortSignal, body?: unknown) => {
+      activeSignal.throwIfAborted(); captured.assertCurrent()
+      const token = await this.auth.token(); captured.assertCurrent(); activeSignal.throwIfAborted()
+      return this.auth.http.request(path, { body, token, signal: activeSignal })
     }
     try {
       const args = structuredClone(input.arguments ?? {})
       submitted = true
-      const response = await request('/integration/v1/mcp/invoke', { service_id: input.serviceId, tool_name: input.toolName, arguments: args, tenant_id: targetTenant, idempotency_key: randomUUID() })
+      const response = await request('/integration/v1/mcp/invoke', phaseSignal, { service_id: input.serviceId, tool_name: input.toolName, arguments: args, tenant_id: targetTenant, idempotency_key: randomUUID() })
       captured.assertCurrent()
       const body = checked(response)
       let current = invocation(body)
-      const id = current.invocation_id
+      let id = current.invocation_id
       const approvalRequired = body.code === 'MCP_APPROVAL_REQUIRED' || record(body.error).code === 'MCP_APPROVAL_REQUIRED' || current.status === 'waiting_approval'
       if (approvalRequired) {
         if (typeof id !== 'string') throw new OpcError('INVALID_APPROVAL_RESPONSE')
         const path = `/integration/v1/mcp/invocations/${encodeURIComponent(id)}`
-        if (!current.args_digest || !current.policy_version) current = invocation(checked(await request(`${path}?tenant=${tenant}`)))
+        if (!current.args_digest || !current.policy_version) current = invocation(checked(await request(`${path}?tenant=${tenant}`, phaseSignal)))
         if (typeof current.args_digest !== 'string' || typeof current.policy_version !== 'string') throw new OpcError('INVALID_APPROVAL_RESPONSE')
+        const approvedArgsDigest = current.args_digest
+        phaseSignal = cancelSignal
+        let onAbort: (() => void) | undefined
         const outcome = await Promise.race([
-          approve({ serviceId: input.serviceId, toolName: input.toolName, arguments: args, invocationId: id, signal: combined }),
+          approve({ serviceId: input.serviceId, toolName: input.toolName, arguments: args, invocationId: id, signal: cancelSignal }),
           new Promise<never>((_, reject) => {
-            if (combined.aborted) reject(combined.reason)
-            else combined.addEventListener('abort', () => reject(combined.reason), { once: true })
+            if (cancelSignal.aborted) reject(cancelSignal.reason)
+            else {
+              onAbort = () => reject(cancelSignal.reason)
+              cancelSignal.addEventListener('abort', onAbort, { once: true })
+            }
           }),
-        ])
-        captured.assertCurrent(); combined.throwIfAborted()
+        ]).finally(() => {
+          if (onAbort) cancelSignal.removeEventListener('abort', onAbort)
+        })
+        captured.assertCurrent(); cancelSignal.throwIfAborted()
         if (outcome !== 'allowed-once' && outcome !== 'rejected') throw new OpcError('INVOCATION_UNKNOWN_OUTCOME', mcpErrorMessage('INVOCATION_UNKNOWN_OUTCOME'))
-        const decided = checked(await request(`${path}/decision?tenant=${tenant}`, { decision: outcome === 'allowed-once' ? 'approve' : 'deny', args_digest: current.args_digest, policy_version: current.policy_version }))
-        captured.assertCurrent()
-        if (outcome === 'rejected') throw new OpcError('MCP_INVOCATION_DENIED', mcpErrorMessage('MCP_INVOCATION_DENIED'))
-        current = invocation(decided)
+        phaseSignal = makeExecSignal()
+        if (outcome === 'rejected') {
+          try {
+            checked(await request(`${path}/decision?tenant=${tenant}`, phaseSignal, { decision: 'deny', args_digest: current.args_digest, policy_version: current.policy_version }))
+          } catch (err) {
+            if (!(err instanceof OpcError) || (err.code !== 'DECISION_CONFLICT' && err.code !== 'INVOCATION_EXPIRED')) throw err
+          }
+          captured.assertCurrent()
+          throw new OpcError('MCP_INVOCATION_DENIED', mcpErrorMessage('MCP_INVOCATION_DENIED'))
+        }
+        try {
+          const decided = checked(await request(`${path}/decision?tenant=${tenant}`, phaseSignal, { decision: 'approve', args_digest: current.args_digest, policy_version: current.policy_version }))
+          captured.assertCurrent()
+          current = invocation(decided)
+        } catch (err) {
+          if (!(err instanceof OpcError) || (err.code !== 'INVOCATION_EXPIRED' && err.code !== 'DECISION_CONFLICT')) throw err
+          if (err.code === 'DECISION_CONFLICT') {
+            const latest = invocation(checked(await request(`${path}?tenant=${tenant}`, phaseSignal)))
+            captured.assertCurrent()
+            if (latest.status !== 'failed' || latest.error !== 'expired') throw err
+          }
+          const retryResponse = await request('/integration/v1/mcp/invoke', phaseSignal, { service_id: input.serviceId, tool_name: input.toolName, arguments: args, tenant_id: targetTenant, idempotency_key: randomUUID() })
+          captured.assertCurrent()
+          const retryBody = checked(retryResponse)
+          current = invocation(retryBody)
+          id = current.invocation_id
+          if (typeof id !== 'string') {
+            if (retryResponse.status !== 200) throw new OpcError('INVOCATION_UNKNOWN_OUTCOME', mcpErrorMessage('INVOCATION_UNKNOWN_OUTCOME'))
+            return retryBody.result ?? retryBody.data ?? retryBody
+          }
+          const retryApprovalRequired = retryBody.code === 'MCP_APPROVAL_REQUIRED' || record(retryBody.error).code === 'MCP_APPROVAL_REQUIRED' || current.status === 'waiting_approval'
+          if (retryApprovalRequired) {
+            const retryPath = `/integration/v1/mcp/invocations/${encodeURIComponent(id)}`
+            if (!current.args_digest || !current.policy_version) current = invocation(checked(await request(`${retryPath}?tenant=${tenant}`, phaseSignal)))
+            if (typeof current.args_digest !== 'string' || typeof current.policy_version !== 'string') throw new OpcError('INVALID_APPROVAL_RESPONSE')
+            if (current.args_digest !== approvedArgsDigest) throw new OpcError('DECISION_CONFLICT', mcpErrorMessage('DECISION_CONFLICT'))
+            const retryDecided = checked(await request(`${retryPath}/decision?tenant=${tenant}`, phaseSignal, { decision: 'approve', args_digest: current.args_digest, policy_version: current.policy_version }))
+            captured.assertCurrent()
+            current = invocation(retryDecided)
+          }
+        }
       }
       if (typeof id !== 'string') {
         if (response.status !== 200) throw new OpcError('INVOCATION_UNKNOWN_OUTCOME', mcpErrorMessage('INVOCATION_UNKNOWN_OUTCOME'))
         return body.result ?? body.data ?? body
       }
       for (;;) {
-        captured.assertCurrent(); combined.throwIfAborted()
+        captured.assertCurrent(); phaseSignal.throwIfAborted()
         switch (current.status) {
           case 'succeeded': return current.result
           case 'failed': throw new OpcError('MCP_INVOCATION_FAILED', mcpErrorMessage('MCP_INVOCATION_FAILED'))
@@ -96,11 +144,11 @@ export class McpBridge {
           case 'unknown_outcome': throw new OpcError('INVOCATION_UNKNOWN_OUTCOME', mcpErrorMessage('INVOCATION_UNKNOWN_OUTCOME'))
           case 'waiting_oauth': throw new OpcError('MCP_OAUTH_REQUIRED', mcpErrorMessage('MCP_OAUTH_REQUIRED'))
         }
-        await delay(this.options.pollMs, undefined, { signal: combined })
-        current = invocation(checked(await request(`/integration/v1/mcp/invocations/${encodeURIComponent(id)}?tenant=${tenant}`)))
+        await delay(this.options.pollMs, undefined, { signal: phaseSignal })
+        current = invocation(checked(await request(`/integration/v1/mcp/invocations/${encodeURIComponent(id)}?tenant=${tenant}`, phaseSignal)))
       }
     } catch (error) {
-      if (submitted && (combined.aborted || !(error instanceof OpcError))) throw new OpcError('INVOCATION_UNKNOWN_OUTCOME', mcpErrorMessage('INVOCATION_UNKNOWN_OUTCOME'))
+      if (submitted && (phaseSignal.aborted || !(error instanceof OpcError))) throw new OpcError('INVOCATION_UNKNOWN_OUTCOME', mcpErrorMessage('INVOCATION_UNKNOWN_OUTCOME'))
       throw error
     }
   }

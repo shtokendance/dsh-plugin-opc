@@ -474,3 +474,196 @@ test('knowledge list_bases, Chinese kb name matching, multi-kb search, cross-tur
     assert.equal(searchBodies.at(-1)?.knowledge_base_id, kb2)
   } finally { await auth.dispose() }
 })
+
+test('approval wait has no timeout and restarts execution timeout after user allows', async () => {
+  const grant: StoredGrant = { refreshToken: 'refresh', platformBaseUrl: 'https://platform.example/', lastContext: { issuer: 'https://platform.example', subject: 'a', tenant: 'a', spaces: ['a'], generation: 1 } }
+  const http = new PlatformHttp('https://platform.example', 1000, async url => {
+    const path = new URL(String(url)).pathname
+    if (path.endsWith('/refresh')) return Response.json({ access_token: 'access', refresh_token: 'new', expires_in: 900, subject: 'a', spaces: ['a'], tenant: 'a' })
+    if (path.endsWith('/invoke')) return Response.json({ success: true, code: 'MCP_APPROVAL_REQUIRED', data: { invocation_id: 'inv1', status: 'waiting_approval', args_digest: 'digest', policy_version: 'v1' } }, { status: 202 })
+    if (path.endsWith('/decision')) return Response.json({ success: true, data: { invocation: { invocation_id: 'inv1', status: 'executing' } } })
+    return Response.json({ success: true, data: { invocation_id: 'inv1', status: 'succeeded', result: { answer: 42 } } })
+  })
+  const auth = new AuthManager(http, { read: async () => grant, write: async () => {}, delete: async () => {} }, async () => {})
+  await auth.restore()
+  try {
+    const mcp = new McpBridge(auth, { pollMs: 1, timeoutMs: 40 })
+    let abortedDuringWait = true
+    const result = await mcp.invoke({ serviceId: 's', toolName: 'write' }, async prompt => {
+      await new Promise(resolve => setTimeout(resolve, 120))
+      abortedDuringWait = prompt.signal.aborted
+      return 'allowed-once'
+    })
+    assert.equal(abortedDuringWait, false)
+    assert.deepEqual(result, { answer: 42 })
+  } finally {
+    await auth.dispose()
+  }
+})
+
+test('caller abort during approval wait cancels immediately without sending decision', async () => {
+  const calls: string[] = []
+  const grant: StoredGrant = { refreshToken: 'refresh', platformBaseUrl: 'https://platform.example/', lastContext: { issuer: 'https://platform.example', subject: 'a', tenant: 'a', spaces: ['a'], generation: 1 } }
+  const http = new PlatformHttp('https://platform.example', 1000, async url => {
+    const path = new URL(String(url)).pathname
+    calls.push(path)
+    if (path.endsWith('/refresh')) return Response.json({ access_token: 'access', refresh_token: 'new', expires_in: 900, subject: 'a', spaces: ['a'], tenant: 'a' })
+    if (path.endsWith('/invoke')) return Response.json({ success: true, code: 'MCP_APPROVAL_REQUIRED', data: { invocation_id: 'inv1', status: 'waiting_approval', args_digest: 'digest', policy_version: 'v1' } }, { status: 202 })
+    return Response.json({ success: true, data: {} })
+  })
+  const auth = new AuthManager(http, { read: async () => grant, write: async () => {}, delete: async () => {} }, async () => {})
+  await auth.restore()
+  try {
+    const mcp = new McpBridge(auth, { pollMs: 1, timeoutMs: 1000 })
+    const controller = new AbortController()
+    let promptSignal: AbortSignal | undefined
+    await assert.rejects(
+      mcp.invoke({ serviceId: 's', toolName: 'write' }, prompt => {
+        promptSignal = prompt.signal
+        controller.abort()
+        return new Promise(() => {})
+      }, controller.signal),
+      { code: 'INVOCATION_UNKNOWN_OUTCOME' },
+    )
+    assert.equal(promptSignal?.aborted, true)
+    assert.equal(calls.some(p => p.endsWith('/decision')), false)
+  } finally {
+    await auth.dispose()
+  }
+})
+
+test('execution polling still times out after approval is granted', async () => {
+  const grant: StoredGrant = { refreshToken: 'refresh', platformBaseUrl: 'https://platform.example/', lastContext: { issuer: 'https://platform.example', subject: 'a', tenant: 'a', spaces: ['a'], generation: 1 } }
+  const http = new PlatformHttp('https://platform.example', 1000, async url => {
+    const path = new URL(String(url)).pathname
+    if (path.endsWith('/refresh')) return Response.json({ access_token: 'access', refresh_token: 'new', expires_in: 900, subject: 'a', spaces: ['a'], tenant: 'a' })
+    if (path.endsWith('/invoke')) return Response.json({ success: true, code: 'MCP_APPROVAL_REQUIRED', data: { invocation_id: 'inv1', status: 'waiting_approval', args_digest: 'digest', policy_version: 'v1' } }, { status: 202 })
+    if (path.endsWith('/decision')) return Response.json({ success: true, data: { invocation: { invocation_id: 'inv1', status: 'executing' } } })
+    return Response.json({ success: true, data: { invocation_id: 'inv1', status: 'executing' } })
+  })
+  const auth = new AuthManager(http, { read: async () => grant, write: async () => {}, delete: async () => {} }, async () => {})
+  await auth.restore()
+  try {
+    const mcp = new McpBridge(auth, { pollMs: 10, timeoutMs: 40 })
+    await assert.rejects(
+      mcp.invoke({ serviceId: 's', toolName: 'write' }, async () => 'allowed-once'),
+      { code: 'INVOCATION_UNKNOWN_OUTCOME' },
+    )
+  } finally {
+    await auth.dispose()
+  }
+})
+
+test('expired approval lease after allow resubmits once with new idempotency key and handles conflict/rejection cases', async () => {
+  const grant: StoredGrant = { refreshToken: 'refresh', platformBaseUrl: 'https://platform.example/', lastContext: { issuer: 'https://platform.example', subject: 'a', tenant: 'a', spaces: ['a'], generation: 1 } }
+  const invokeKeys: string[] = []
+  const decisionPaths: string[] = []
+  const httpA = new PlatformHttp('https://platform.example', 1000, async (url, init) => {
+    const path = new URL(String(url)).pathname
+    const body = JSON.parse(String(init?.body ?? '{}'))
+    if (path.endsWith('/refresh')) return Response.json({ access_token: 'access', refresh_token: 'new', expires_in: 900, subject: 'a', spaces: ['a'], tenant: 'a' })
+    if (path.endsWith('/invoke')) {
+      invokeKeys.push(String(body.idempotency_key))
+      const id = invokeKeys.length === 1 ? 'inv1' : 'inv2'
+      const policyVersion = invokeKeys.length === 1 ? 'v1' : 'v2'
+      return Response.json({ success: true, code: 'MCP_APPROVAL_REQUIRED', data: { invocation_id: id, status: 'waiting_approval', args_digest: 'digest', policy_version: policyVersion } }, { status: 202 })
+    }
+    if (path.endsWith('/invocations/inv1/decision')) {
+      decisionPaths.push(path)
+      return Response.json({ success: false, error: { code: 'DECISION_CONFLICT', message: 'invocation is failed, not waiting for approval' } }, { status: 409 })
+    }
+    if (path.endsWith('/invocations/inv1')) {
+      return Response.json({ success: true, data: { invocation_id: 'inv1', status: 'failed', error: 'expired' } })
+    }
+    if (path.endsWith('/invocations/inv2/decision')) {
+      decisionPaths.push(path)
+      return Response.json({ success: true, data: { invocation: { invocation_id: 'inv2', status: 'executing' } } })
+    }
+    if (path.endsWith('/invocations/inv2')) {
+      return Response.json({ success: true, data: { invocation_id: 'inv2', status: 'succeeded', result: { ok: 'recreated' } } })
+    }
+    return Response.json({})
+  })
+  const authA = new AuthManager(httpA, { read: async () => grant, write: async () => {}, delete: async () => {} }, async () => {})
+  await authA.restore()
+  try {
+    const mcp = new McpBridge(authA, { pollMs: 1, timeoutMs: 1000 })
+    const res = await mcp.invoke({ serviceId: 's', toolName: 'write', arguments: { x: 1 } }, async () => 'allowed-once')
+    assert.deepEqual(res, { ok: 'recreated' })
+    assert.equal(invokeKeys.length, 2)
+    assert.notEqual(invokeKeys[0], invokeKeys[1])
+    assert.deepEqual(decisionPaths, ['/integration/v1/mcp/invocations/inv1/decision', '/integration/v1/mcp/invocations/inv2/decision'])
+  } finally {
+    await authA.dispose()
+  }
+
+  let nonExpiredInvokes = 0
+  const httpB = new PlatformHttp('https://platform.example', 1000, async url => {
+    const path = new URL(String(url)).pathname
+    if (path.endsWith('/refresh')) return Response.json({ access_token: 'access', refresh_token: 'new', expires_in: 900, subject: 'a', spaces: ['a'], tenant: 'a' })
+    if (path.endsWith('/invoke')) {
+      nonExpiredInvokes++
+      return Response.json({ success: true, code: 'MCP_APPROVAL_REQUIRED', data: { invocation_id: 'inv1', status: 'waiting_approval', args_digest: 'digest', policy_version: 'v1' } }, { status: 202 })
+    }
+    if (path.endsWith('/decision')) {
+      return Response.json({ success: false, error: { code: 'DECISION_CONFLICT', message: 'policy changed' } }, { status: 409 })
+    }
+    return Response.json({ success: true, data: { invocation_id: 'inv1', status: 'waiting_approval' } })
+  })
+  const authB = new AuthManager(httpB, { read: async () => grant, write: async () => {}, delete: async () => {} }, async () => {})
+  await authB.restore()
+  try {
+    const mcp = new McpBridge(authB, { pollMs: 1, timeoutMs: 1000 })
+    await assert.rejects(mcp.invoke({ serviceId: 's', toolName: 'write' }, async () => 'allowed-once'), { code: 'DECISION_CONFLICT' })
+    assert.equal(nonExpiredInvokes, 1)
+  } finally {
+    await authB.dispose()
+  }
+
+  let rejectedInvokes = 0
+  const httpC = new PlatformHttp('https://platform.example', 1000, async url => {
+    const path = new URL(String(url)).pathname
+    if (path.endsWith('/refresh')) return Response.json({ access_token: 'access', refresh_token: 'new', expires_in: 900, subject: 'a', spaces: ['a'], tenant: 'a' })
+    if (path.endsWith('/invoke')) {
+      rejectedInvokes++
+      return Response.json({ success: true, code: 'MCP_APPROVAL_REQUIRED', data: { invocation_id: 'inv1', status: 'waiting_approval', args_digest: 'digest', policy_version: 'v1' } }, { status: 202 })
+    }
+    if (path.endsWith('/decision')) {
+      return Response.json({ success: false, error: { code: 'DECISION_CONFLICT' } }, { status: 409 })
+    }
+    return Response.json({})
+  })
+  const authC = new AuthManager(httpC, { read: async () => grant, write: async () => {}, delete: async () => {} }, async () => {})
+  await authC.restore()
+  try {
+    const mcp = new McpBridge(authC, { pollMs: 1, timeoutMs: 1000 })
+    await assert.rejects(mcp.invoke({ serviceId: 's', toolName: 'write' }, async () => 'rejected'), { code: 'MCP_INVOCATION_DENIED' })
+    assert.equal(rejectedInvokes, 1)
+  } finally {
+    await authC.dispose()
+  }
+
+  let boundedInvokes = 0
+  const httpD = new PlatformHttp('https://platform.example', 1000, async url => {
+    const path = new URL(String(url)).pathname
+    if (path.endsWith('/refresh')) return Response.json({ access_token: 'access', refresh_token: 'new', expires_in: 900, subject: 'a', spaces: ['a'], tenant: 'a' })
+    if (path.endsWith('/invoke')) {
+      boundedInvokes++
+      const id = boundedInvokes === 1 ? 'inv1' : 'inv2'
+      return Response.json({ success: true, code: 'MCP_APPROVAL_REQUIRED', data: { invocation_id: id, status: 'waiting_approval', args_digest: 'digest', policy_version: 'v1' } }, { status: 202 })
+    }
+    if (path.endsWith('/decision')) {
+      return Response.json({ success: false, error: { code: 'DECISION_CONFLICT' } }, { status: 409 })
+    }
+    return Response.json({ success: true, data: { invocation_id: 'inv1', status: 'failed', error: 'expired' } })
+  })
+  const authD = new AuthManager(httpD, { read: async () => grant, write: async () => {}, delete: async () => {} }, async () => {})
+  await authD.restore()
+  try {
+    const mcp = new McpBridge(authD, { pollMs: 1, timeoutMs: 1000 })
+    await assert.rejects(mcp.invoke({ serviceId: 's', toolName: 'write' }, async () => 'allowed-once'), { code: 'DECISION_CONFLICT' })
+    assert.equal(boundedInvokes, 2)
+  } finally {
+    await authD.dispose()
+  }
+})
