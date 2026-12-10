@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { AuthManager, type StoredGrant } from '../src/host/auth.ts'
 import { PlatformHttp } from '../src/host/http.ts'
 import { McpBridge } from '../src/host/mcp.ts'
+import { callDirectMcp } from '../src/host/mcp-direct.ts'
 import { buildSchemaTemplate } from '../src/client/McpServiceDetail.tsx'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools'
@@ -27,6 +28,92 @@ async function setup(resourceErrorCode?: string) {
   await auth.restore()
   return { auth, calls, mcp: new McpBridge(auth, { pollMs: 1, timeoutMs: 1000 }) }
 }
+
+test('the Platform directory routes Holo directly with the Work bearer and other MCPs without it', async () => {
+  const endpoint = 'https://gateway.example/mcp-gateway/online/holo/mcp'
+  const external = 'https://tools.example/mcp'
+  const calls: string[] = []
+  const grant: StoredGrant = { refreshToken: 'refresh', platformBaseUrl: 'https://platform.example/', lastContext: {
+    issuer: 'https://platform.example', subject: 'a', tenant: 'a', spaces: ['a'], generation: 1,
+  } }
+  const service = (service_id: string, url: string, work_bearer: boolean) => ({
+    service_id, tenant_id: 'a', tools: ['search_tables'], connection: { url, transport_type: 'http-streamable', work_bearer },
+  })
+  const auth = new AuthManager(new PlatformHttp('https://platform.example', 1000, async url => {
+    const requested = new URL(String(url))
+    if (requested.pathname.endsWith('/refresh')) return Response.json({ access_token: 'work-token', refresh_token: 'new', expires_in: 900, subject: 'a', spaces: ['a'], tenant: 'a' })
+    calls.push(requested.pathname)
+    assert.equal(requested.pathname, '/integration/v1/mcp/services')
+    assert.equal(requested.searchParams.get('include_connection'), 'true')
+    return Response.json({ direct_mcp: true, data: { services: [service('holo', endpoint, true), service('external', external, false), { service_id: 'stdio', tenant_id: 'a', tools: ['search_tables'] }] } })
+  }), { read: async () => grant, write: async () => {}, delete: async () => {} }, async () => {})
+  await auth.restore()
+  try {
+    const core = new OpcCore(auth, process.cwd())
+    const mcp = new McpBridge(auth, { pollMs: 1, timeoutMs: 1000 }, () => core.listMcpServices(), async (url, init) => {
+      const req = new Request(url, init)
+      assert.ok(req.url === endpoint || req.url === external)
+      assert.equal(req.redirect, 'error')
+      assert.equal(req.headers.get('authorization'), req.url === endpoint ? 'Bearer work-token' : null)
+      assert.equal(req.headers.get('employee_id'), null)
+      assert.equal(req.headers.get('user_mobile'), null)
+      const rpc = await req.json() as { id: number; method: string; params: { name: string; arguments: unknown } }
+      calls.push(rpc.method)
+      if (rpc.method === 'server/discover') return Response.json({ jsonrpc: '2.0', id: rpc.id, result: {
+        resultType: 'complete', supportedVersions: ['2026-07-28'], capabilities: { tools: {} },
+        _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'test', version: '1' } }, ttlMs: 60000, cacheScope: 'private',
+      } })
+      assert.equal(rpc.method, 'tools/call')
+      assert.equal(rpc.params.name, 'search_tables')
+      assert.deepEqual(rpc.params.arguments, { keyword: 'a&b' })
+      assert.equal(req.headers.get('MCP-Protocol-Version'), '2026-07-28')
+      assert.equal(req.headers.get('Mcp-Method'), 'tools/call')
+      assert.equal(req.headers.get('Mcp-Name'), 'search_tables')
+      return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { resultType: 'complete', content: [{ type: 'text', text: 'ok' }] } })
+    })
+    const approve = async () => { throw new Error('direct MCP must not enter managed approval') }
+    const input = { toolName: 'search_tables', arguments: { keyword: 'a&b' } }
+    assert.deepEqual((await mcp.invoke({ ...input, serviceId: 'holo' }, approve) as { content: unknown }).content, [{ type: 'text', text: 'ok' }])
+    assert.deepEqual((await mcp.invoke({ ...input, serviceId: 'external' }, approve) as { content: unknown }).content, [{ type: 'text', text: 'ok' }])
+    await assert.rejects(mcp.invoke({ ...input, serviceId: 'stdio' }, approve), { code: 'MCP_DIRECT_UNAVAILABLE' })
+    await assert.rejects(mcp.invoke({ ...input, serviceId: 'unknown' }, approve), { code: 'MCP_SERVICE_NOT_FOUND' })
+    await assert.rejects(mcp.invoke({ ...input, serviceId: 'holo', toolName: 'not-listed' }, approve), { code: 'MCP_TOOL_NOT_FOUND' })
+    assert.deepEqual(calls, ['/integration/v1/mcp/services', 'server/discover', 'tools/call', 'server/discover', 'tools/call'])
+  } finally { await auth.dispose() }
+})
+
+test('a catalog SSE endpoint uses its event stream and POST message URL directly', async () => {
+  const endpoint = 'https://gateway.example/mcp-gateway/online/legacy/sse'
+  const messageUrl = 'https://gateway.example/mcp-gateway/online/legacy/message?sessionId=fixture'
+  const methods: string[] = []
+  const encoder = new TextEncoder()
+  let stream: ReadableStreamDefaultController<Uint8Array> | undefined
+  const fetcher: typeof fetch = async (url, init) => {
+    const request = new Request(url, init)
+    assert.equal(request.headers.get('authorization'), 'Bearer work-token')
+    if (request.method === 'GET') {
+      assert.equal(request.url, endpoint)
+      return new Response(new ReadableStream<Uint8Array>({ start(controller) {
+        stream = controller
+        controller.enqueue(encoder.encode('event: endpoint\ndata: /mcp-gateway/online/legacy/message?sessionId=fixture\n\n'))
+        request.signal.addEventListener('abort', () => controller.close(), { once: true })
+      } }), { headers: { 'content-type': 'text/event-stream' } })
+    }
+    assert.equal(request.url, messageUrl)
+    const rpc = await request.json() as { id?: number; method: string }
+    methods.push(rpc.method)
+    if (rpc.id !== undefined) {
+      const result = rpc.method === 'initialize'
+        ? { protocolVersion: '2025-06-18', serverInfo: { name: 'fixture', version: '1' }, capabilities: { tools: {} } }
+        : { content: [{ type: 'text', text: 'legacy result' }] }
+      stream?.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result })}\n\n`))
+    }
+    return new Response(null, { status: 202 })
+  }
+  const result = await callDirectMcp({ url: endpoint, transport_type: 'sse' }, 'lookup', {}, 'work-token', AbortSignal.timeout(1000), fetcher) as { content: unknown }
+  assert.deepEqual(result.content, [{ type: 'text', text: 'legacy result' }])
+  assert.deepEqual(methods, ['initialize', 'notifications/initialized', 'tools/call'])
+})
 
 test('a system administrator resource denial explains which account to use', async () => {
   const { auth, mcp } = await setup('SYSTEM_ADMIN_ACCOUNT_UNSUPPORTED')
@@ -665,5 +752,131 @@ test('expired approval lease after allow resubmits once with new idempotency key
     assert.equal(boundedInvokes, 2)
   } finally {
     await authD.dispose()
+  }
+})
+
+test('direct MCP enforces approval for write and require_approval tools with unbounded wait and explicit timeout', async () => {
+  const endpoint = 'https://gateway.example/mcp-gateway/online/holo/mcp'
+  const grant: StoredGrant = { refreshToken: 'refresh', platformBaseUrl: 'https://platform.example/', lastContext: {
+    issuer: 'https://platform.example', subject: 'a', tenant: 'a', spaces: ['a', 'b'], generation: 1,
+  } }
+  const auth = new AuthManager(new PlatformHttp('https://platform.example', 1000, async url => {
+    const requested = new URL(String(url))
+    if (requested.pathname.endsWith('/refresh')) return Response.json({ access_token: 'work-token', refresh_token: 'new', expires_in: 900, subject: 'a', spaces: ['a', 'b'], tenant: 'a' })
+    return Response.json({
+      direct_mcp: true,
+      data: {
+        services: [{
+          service_id: 'holo',
+          tenant_id: 'a',
+          tools: [
+            { name: 'list_tables', risk: 'read', require_approval: false },
+            { name: 'drop_table', risk: 'write', require_approval: false },
+            { name: 'sensitive_read', risk: 'read', require_approval: true },
+          ],
+          connection: { url: endpoint, transport_type: 'http-streamable', work_bearer: true },
+        }],
+      },
+    })
+  }), { read: async () => grant, write: async () => {}, delete: async () => {} }, async () => {})
+  await auth.restore()
+  try {
+    const core = new OpcCore(auth, process.cwd())
+    const directCalls: string[] = []
+    let hangCallTool = false
+    const mcp = new McpBridge(auth, { pollMs: 1, timeoutMs: 40 }, () => core.listMcpServices(), async (url, init) => {
+      const req = new Request(url, init)
+      const rpc = await req.json() as { id: number; method: string; params?: { name?: string } }
+      if (rpc.method === 'server/discover') {
+        return Response.json({
+          jsonrpc: '2.0',
+          id: rpc.id,
+          result: {
+            resultType: 'complete',
+            supportedVersions: ['2026-07-28'],
+            capabilities: { tools: {} },
+            _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'test', version: '1' } },
+            ttlMs: 60000,
+            cacheScope: 'private',
+          },
+        })
+      }
+      directCalls.push(String(rpc.params?.name ?? ''))
+      if (hangCallTool) {
+        return await new Promise<Response>((_, reject) => {
+          req.signal.addEventListener('abort', () => reject(req.signal.reason), { once: true })
+        })
+      }
+      return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { resultType: 'complete', content: [{ type: 'text', text: String(rpc.params?.name ?? '') }] } })
+    })
+
+    let approvals = 0
+    const readRes = await mcp.invoke({ serviceId: 'holo', toolName: 'list_tables', arguments: {} }, async () => {
+      approvals++
+      return 'allowed-once'
+    }) as { content: Array<{ text: string }> }
+    assert.equal(approvals, 0)
+    assert.equal(readRes.content[0].text, 'list_tables')
+    assert.deepEqual(directCalls, ['list_tables'])
+
+    await assert.rejects(
+      mcp.invoke({ serviceId: 'holo', toolName: 'drop_table', arguments: { table: 't1' } }, async () => {
+        approvals++
+        return 'rejected'
+      }),
+      { code: 'MCP_INVOCATION_DENIED' },
+    )
+    assert.equal(approvals, 1)
+    assert.deepEqual(directCalls, ['list_tables'])
+
+    let abortedDuringWait = true
+    const writeRes = await mcp.invoke({ serviceId: 'holo', toolName: 'drop_table', arguments: { table: 't1' } }, async prompt => {
+      approvals++
+      await new Promise(resolve => setTimeout(resolve, 120))
+      abortedDuringWait = prompt.signal.aborted
+      return 'allowed-once'
+    }) as { content: Array<{ text: string }> }
+    assert.equal(approvals, 2)
+    assert.equal(abortedDuringWait, false)
+    assert.equal(writeRes.content[0].text, 'drop_table')
+    assert.deepEqual(directCalls, ['list_tables', 'drop_table'])
+
+    const sensitiveRes = await mcp.invoke({ serviceId: 'holo', toolName: 'sensitive_read', arguments: {} }, async () => {
+      approvals++
+      return 'allowed-once'
+    }) as { content: Array<{ text: string }> }
+    assert.equal(approvals, 3)
+    assert.equal(sensitiveRes.content[0].text, 'sensitive_read')
+    assert.deepEqual(directCalls, ['list_tables', 'drop_table', 'sensitive_read'])
+
+    const controller = new AbortController()
+    let cancelSignal: AbortSignal | undefined
+    await assert.rejects(
+      mcp.invoke({ serviceId: 'holo', toolName: 'drop_table', arguments: {} }, prompt => {
+        cancelSignal = prompt.signal
+        controller.abort()
+        return new Promise(() => {})
+      }, controller.signal),
+      { code: 'MCP_INVOCATION_CANCELLED' },
+    )
+    assert.equal(cancelSignal?.aborted, true)
+    assert.deepEqual(directCalls, ['list_tables', 'drop_table', 'sensitive_read'])
+
+    hangCallTool = true
+    await assert.rejects(
+      mcp.invoke({ serviceId: 'holo', toolName: 'list_tables', arguments: {} }, async () => 'allowed-once'),
+      { code: 'INVOCATION_UNKNOWN_OUTCOME' },
+    )
+    hangCallTool = false
+
+    await assert.rejects(
+      mcp.invoke({ serviceId: 'holo', toolName: 'drop_table', arguments: {} }, async () => {
+        auth.switchTenant('b')
+        return 'allowed-once'
+      }),
+      { code: 'CONTEXT_CHANGED' },
+    )
+  } finally {
+    await auth.dispose()
   }
 })

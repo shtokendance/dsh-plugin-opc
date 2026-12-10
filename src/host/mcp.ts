@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { AuthManager } from './auth.ts'
 import { OpcError } from './context.ts'
 import type { PlatformResponse } from './http.ts'
+import { assertDirectConnection, callDirectMcp } from './mcp-direct.ts'
 
 export type ApprovalOutcome = 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'
 export interface ApprovalPrompt { serviceId: string; toolName: string; arguments: Record<string, unknown>; invocationId: string; signal: AbortSignal }
@@ -39,10 +40,21 @@ function invocation(body: Record<string, unknown>): Record<string, unknown> {
   const data = record(body.data)
   return record(data.invocation).invocation_id ? record(data.invocation) : data.invocation_id ? data : record(body.approval).invocation_id ? record(body.approval) : body
 }
+function directToolRequiresApproval(toolEntry: unknown): boolean {
+  const rec = record(toolEntry)
+  if (rec.require_approval === true) return true
+  const risk = typeof rec.risk === 'string' ? rec.risk.trim().toLowerCase() : ''
+  return Boolean(risk) && risk !== 'read' && risk !== 'probe'
+}
 
 /** One submission and one decision; an unknown write outcome is never retried. */
 export class McpBridge {
-  constructor(private readonly auth: AuthManager, private readonly options = { pollMs: 1000, timeoutMs: 120_000 }) {}
+  constructor(
+    private readonly auth: AuthManager,
+    private readonly options = { pollMs: 1000, timeoutMs: 120_000 },
+    private readonly catalog?: () => Promise<Record<string, unknown>>,
+    private readonly fetcher: typeof fetch = fetch,
+  ) {}
   async invoke(input: { serviceId: string; toolName: string; arguments?: Record<string, unknown>; contextId?: string; tenantId?: string }, approve: RequestApproval, signal?: AbortSignal): Promise<unknown> {
     const captured = this.auth.contexts.capture(input.contextId)
     const targetTenant = input.tenantId || captured.context.tenant
@@ -50,6 +62,56 @@ export class McpBridge {
     const cancelSignal = AbortSignal.any([captured.signal, ...(signal ? [signal] : [])])
     const makeExecSignal = () => AbortSignal.any([captured.signal, AbortSignal.timeout(this.options.timeoutMs), ...(signal ? [signal] : [])])
     let phaseSignal: AbortSignal = makeExecSignal()
+    const catalog = await this.catalog?.()
+    captured.assertCurrent(); phaseSignal.throwIfAborted()
+    if (catalog?.direct_mcp === true) {
+      const services = record(catalog.data).services
+      const service = Array.isArray(services) ? services.map(record).find(
+        row => row.service_id === input.serviceId && row.tenant_id === targetTenant,
+      ) : undefined
+      if (!service) throw new OpcError('MCP_SERVICE_NOT_FOUND')
+      const tool = input.toolName.trim()
+      const toolEntry = Array.isArray(service.tools) ? service.tools.find(item => item === tool || record(item).name === tool) : undefined
+      if (toolEntry === undefined) {
+        throw new OpcError('MCP_TOOL_NOT_FOUND', '该工具未出现在当前企业 MCP 目录中。')
+      }
+      const connection = record(service.connection)
+      assertDirectConnection(connection)
+      const args = structuredClone(input.arguments ?? {})
+      if (directToolRequiresApproval(toolEntry)) {
+        phaseSignal = cancelSignal
+        let onAbort: (() => void) | undefined
+        let outcome: ApprovalOutcome
+        try {
+          outcome = await Promise.race([
+            approve({ serviceId: input.serviceId, toolName: tool, arguments: args, invocationId: randomUUID(), signal: cancelSignal }),
+            new Promise<never>((_, reject) => {
+              if (cancelSignal.aborted) reject(cancelSignal.reason)
+              else {
+                onAbort = () => reject(cancelSignal.reason)
+                cancelSignal.addEventListener('abort', onAbort, { once: true })
+              }
+            }),
+          ])
+        } catch (error) {
+          captured.assertCurrent()
+          if (signal?.aborted) throw new OpcError('MCP_INVOCATION_CANCELLED', mcpErrorMessage('MCP_INVOCATION_CANCELLED'))
+          throw error
+        } finally {
+          if (onAbort) cancelSignal.removeEventListener('abort', onAbort)
+        }
+        captured.assertCurrent()
+        if (signal?.aborted) throw new OpcError('MCP_INVOCATION_CANCELLED', mcpErrorMessage('MCP_INVOCATION_CANCELLED'))
+        if (outcome === 'rejected') throw new OpcError('MCP_INVOCATION_DENIED', mcpErrorMessage('MCP_INVOCATION_DENIED'))
+        if (outcome !== 'allowed-once') throw new OpcError('MCP_INVOCATION_CANCELLED', mcpErrorMessage('MCP_INVOCATION_CANCELLED'))
+        phaseSignal = makeExecSignal()
+      }
+      const bearer = connection.work_bearer === true ? await this.auth.token() : undefined
+      captured.assertCurrent(); phaseSignal.throwIfAborted()
+      const result = await callDirectMcp(connection, tool, args, bearer, phaseSignal, this.fetcher, this.options.timeoutMs)
+      captured.assertCurrent()
+      return result
+    }
     const tenant = encodeURIComponent(targetTenant)
     let submitted = false
     const request = async (path: string, activeSignal: AbortSignal, body?: unknown) => {

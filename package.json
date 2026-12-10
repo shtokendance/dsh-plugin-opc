@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-opc",
-  "version": "0.1.87",
+  "version": "0.1.88-beta",
   "description": "OPC Enterprise Plugin for DeepSeek Harness (DSH)",
   "type": "module",
   "publishConfig": {
@@ -35,6 +35,7 @@
     "typescript": "^6.0.3"
   },
   "dependencies": {
+    "@modelcontextprotocol/client": "2.2.0",
     "open": "^11.0.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
