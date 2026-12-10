@@ -43,7 +43,7 @@ test('a body-read authorization failure ends the knowledge turn and blocks furth
 
   turnStart++
   assert.equal(await beforeStep({ agent }, async () => 'next model step'), 'next model step')
-  assert.equal(await search.execute({ query: 'new question' }, exec), '{"results":[]}')
+  assert.equal(await search.execute({ query: 'new question' }, exec), '{"results":[],"total":0}')
 })
 
 test('reports the platform retry count and resets on a new turn', async () => {
@@ -86,7 +86,7 @@ test('SCOPE_MISMATCH on opc_knowledge_read does not abort the turn and allows su
 
   await assert.rejects(read.execute({ knowledge_id: 'kb-id-instead-of-doc' }, exec), /SCOPE_MISMATCH/)
   assert.equal(await beforeStep({ agent }, async () => 'next model step'), 'next model step')
-  assert.equal(await search.execute({ query: '忘记打卡' }, exec), '{"results":[{"id":"doc-1","title":"奖惩制度"}]}')
+  assert.equal(await search.execute({ query: '忘记打卡' }, exec), '{"results":[{"id":"doc-1","title":"奖惩制度"}],"total":1}')
 })
 
 test('RESOURCE_NOT_ACCESSIBLE and SPACE_FORBIDDEN do not abort the turn', async () => {
@@ -121,5 +121,5 @@ test('RESOURCE_NOT_ACCESSIBLE and SPACE_FORBIDDEN do not abort the turn', async 
   mode = 'space_forbidden'
   await assert.rejects(read.execute({ knowledge_id: 'doc-other-space' }, exec), /SPACE_FORBIDDEN/)
   assert.equal(await beforeStep({ agent }, async () => 'next step'), 'next step')
-  assert.equal(await search.execute({ query: '考勤' }, exec), '{"results":[{"id":"doc-2","title":"考勤规范"}]}')
+  assert.equal(await search.execute({ query: '考勤' }, exec), '{"results":[{"id":"doc-2","title":"考勤规范"}],"total":1}')
 })

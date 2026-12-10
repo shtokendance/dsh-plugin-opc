@@ -60,15 +60,29 @@ export class KnowledgeScopes {
     if (!current || current.scopes.length === 0) return undefined
     return { ...current.scopes[0], hits: current.hits }
   }
+  resolveSpaceId(space?: string): string | undefined {
+    const trimmed = space?.trim()
+    if (!trimmed) return undefined
+    const detail = this.contexts.capture().context.spacesDetail
+    if (!detail?.length) return trimmed
+    const needle = trimmed.toLowerCase()
+    const byId = detail.find(item => item.id.trim().toLowerCase() === needle)
+    if (byId) return byId.id
+    const byName = detail.find(item => item.name.trim().toLowerCase() === needle)
+    return byName ? byName.id : trimmed
+  }
   searchTargets(session: string, turn: string, space?: string, knowledgeBaseId?: string): Array<{ tenant_id: string; knowledge_base_id?: string }> | { all_spaces: true } {
+    const resolvedSpace = this.resolveSpaceId(space)
     const scopes = this.scopesOf(session, turn)
     if (scopes.length > 0) {
-      const matched = scopes.filter(s => (!space || s.tenantId === space) && (!knowledgeBaseId || s.knowledgeBaseId === knowledgeBaseId))
-      if (matched.length === 0) throw new OpcError('SCOPE_MISMATCH')
+      const matched = scopes.filter(s => (!resolvedSpace || s.tenantId === resolvedSpace) && (!knowledgeBaseId || s.knowledgeBaseId === knowledgeBaseId))
+      if (matched.length === 0) {
+        throw new OpcError('SCOPE_MISMATCH', '本轮已通过 @ 锁定知识库范围，请直接省略 space 和 knowledge_base_id，仅传 query 检索；不要跨空间或跨知识库试探。')
+      }
       return matched.map(s => ({ tenant_id: s.tenantId, knowledge_base_id: s.knowledgeBaseId }))
     }
-    if (space || knowledgeBaseId) {
-      return [{ tenant_id: space ?? this.contexts.capture().context.tenant, knowledge_base_id: knowledgeBaseId }]
+    if (resolvedSpace || knowledgeBaseId) {
+      return [{ tenant_id: resolvedSpace ?? this.contexts.capture().context.tenant, knowledge_base_id: knowledgeBaseId }]
     }
     return { all_spaces: true as const }
   }
