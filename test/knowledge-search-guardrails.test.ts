@@ -64,16 +64,33 @@ test('formatKnowledgeSearchOutput adds total, reference_url, and keeps oversized
   assert.ok((parsed.results[0].content?.length ?? 0) <= 501)
 })
 
-test('KnowledgeToolFailures blocks duplicate queries, caps per-turn searches, and escalates repeated SCOPE_MISMATCH without killing answer step', async () => {
+test('KnowledgeToolFailures returns cached duplicate results with hint, caps per-turn searches, and escalates repeated SCOPE_MISMATCH without killing answer step', async () => {
   const failures = new KnowledgeToolFailures()
   const agent = {}
   const signal = new AbortController().signal
 
   failures.guardSearch(agent, 'turn-1', '沃尔玛 门店', undefined, undefined, 3)
-  assert.throws(
-    () => failures.guardSearch(agent, 'turn-1', ' 沃尔玛 门店 ', '', '', 3),
-    (err: unknown) => (err as { code?: string }).code === 'DUPLICATE_SEARCH',
+  failures.recordSearchResult(
+    agent,
+    'turn-1',
+    '沃尔玛 门店',
+    undefined,
+    undefined,
+    '{"results":[{"knowledge_id":"d1"}],"total":1}',
   )
+  const cachedRaw = failures.cachedSearch(agent, 'turn-1', ' 沃尔玛 门店 ', '', '')
+  assert.ok(cachedRaw)
+  const cached = JSON.parse(cachedRaw) as {
+    duplicate?: boolean
+    hint?: string
+    total?: number
+    results?: Array<{ knowledge_id?: string }>
+  }
+  assert.equal(cached.duplicate, true)
+  assert.equal(cached.total, 1)
+  assert.equal(cached.results?.[0]?.knowledge_id, 'd1')
+  assert.match(cached.hint ?? '', /缓存结果|更换不同关键词/)
+
   failures.guardSearch(agent, 'turn-1', '沃尔玛 上海', undefined, undefined, 3)
   failures.guardSearch(agent, 'turn-1', '沃尔玛 合同', undefined, undefined, 3)
   assert.throws(
