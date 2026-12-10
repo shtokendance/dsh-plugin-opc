@@ -185,12 +185,17 @@ export class OpcCore extends EventEmitter {
   }
   private async resolveKnowledgeBaseTarget(space?: string, knowledgeBaseId?: string): Promise<{ tenant_id: string; knowledge_base_id?: string }> {
     const captured = this.auth.contexts.capture()
+    const resolvedSpace = this.scopes.resolveSpaceId(space)
     if (!knowledgeBaseId) {
-      return { tenant_id: space ?? captured.context.tenant }
+      return { tenant_id: resolvedSpace ?? captured.context.tenant }
     }
     const items = await this.catalog('knowledge-bases')
     captured.assertCurrent()
-    const scoped = space ? items.filter(item => item.tenant_id === space) : items
+    const spaceNeedle = resolvedSpace?.trim().toLowerCase()
+    const matchesSpace = (item: typeof items[number], needle: string) =>
+      [item.tenant_id, item.tenant_name, item.source_tenant_id, item.source_tenant_name]
+        .some(value => typeof value === 'string' && value.trim().toLowerCase() === needle)
+    const scoped = spaceNeedle ? items.filter(item => matchesSpace(item, spaceNeedle)) : items
     const exactId = scoped.filter(item => item.knowledge_base_id === knowledgeBaseId)
     if (exactId.length === 1) {
       return { tenant_id: exactId[0].tenant_id, knowledge_base_id: exactId[0].knowledge_base_id }
@@ -210,7 +215,7 @@ export class OpcCore extends EventEmitter {
       const names = matches.slice(0, 6).map(item => `${item.name}（空间 ${item.tenant_name ?? item.tenant_id}）`).join('、')
       throw new OpcError('SCOPE_MISMATCH', `匹配到多个知识库：${names}，请提供更精确的名称或指定 space。`)
     }
-    return { tenant_id: space ?? captured.context.tenant, knowledge_base_id: knowledgeBaseId }
+    return { tenant_id: resolvedSpace ?? captured.context.tenant, knowledge_base_id: knowledgeBaseId }
   }
   async search(session: string, turn: string, query: string, space?: string, knowledgeBaseId?: string, options?: { allowFallbackAllSpaces?: boolean }) {
     const captured = this.auth.contexts.capture()
@@ -276,10 +281,13 @@ export class OpcCore extends EventEmitter {
     this.scopes.assertReadable(session, turn, knowledgeId)
     const turnScopes = this.scopes.scopesOf(session, turn)
     const hitTenant = this.scopes.hitTenant(session, turn, knowledgeId)
+    const resolvedExplicit = this.scopes.resolveSpaceId(explicitTenantId)
     const matchedScope = turnScopes.length === 1
       ? turnScopes[0]
-      : turnScopes.find(s => s.tenantId === (explicitTenantId ?? hitTenant)) ?? turnScopes[0]
-    const targetTenant = matchedScope?.tenantId ?? explicitTenantId ?? hitTenant ?? captured.context.tenant
+      : turnScopes.find(s => s.tenantId === (resolvedExplicit ?? hitTenant)) ?? turnScopes[0]
+    const explicitAllowed = resolvedExplicit && captured.context.spaces.includes(resolvedExplicit) ? resolvedExplicit : undefined
+    const hitAllowed = hitTenant && captured.context.spaces.includes(hitTenant) ? hitTenant : undefined
+    const targetTenant = matchedScope?.tenantId ?? explicitAllowed ?? hitAllowed ?? resolvedExplicit ?? hitTenant ?? captured.context.tenant
     if (!captured.context.spaces.includes(targetTenant)) throw new OpcError('SPACE_FORBIDDEN')
     await this.authz.session(); captured.assertCurrent()
     const scopedItem = matchedScope ? await this.authz.knowledge(matchedScope.tenantId, matchedScope.knowledgeBaseId, () => this.catalog('knowledge-bases')) : undefined
