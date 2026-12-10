@@ -7,6 +7,7 @@ import type { PrepareAnalysisNavigation } from './app-analysis-navigation.tsx'
 import { OpcSettingsPanel } from './OpcSettingsPanel.tsx'
 import { McpServiceDetail, mcpDetailStyles } from './McpServiceDetail.tsx'
 import { NoticeModal } from './NoticeModal.tsx'
+import type { KnowledgeReferenceTarget } from '../knowledge-link.ts'
 import { useI18n } from './i18n.tsx'
 import { DEFAULT_PAGE_SIZE, Pagination, paginateItems, paginationStyles } from './Pagination.tsx'
 import { WorkbenchHome, WorkbenchNavigation, type PanelKind } from './Workbench.tsx'
@@ -1049,10 +1050,11 @@ const css = `
 }
 `
 
-export function Panel({ api, sessionId, requestedPage, navigationRevision, visible = true, prepareAnalysisNavigation, onOpenPluginDetail }: {
+export function Panel({ api, sessionId, requestedPage, requestedKnowledge, navigationRevision, visible = true, prepareAnalysisNavigation, onOpenPluginDetail }: {
   api: OpcApi
   sessionId: string
   requestedPage?: PanelKind
+  requestedKnowledge?: KnowledgeReferenceTarget
   navigationRevision: number
   visible?: boolean
   prepareAnalysisNavigation?: PrepareAnalysisNavigation
@@ -1071,7 +1073,7 @@ export function Panel({ api, sessionId, requestedPage, navigationRevision, visib
     if (searchKind) setQueries(previous => ({ ...previous, [searchKind]: value }))
   }
   const [items, setItems] = useState<Resource[]>([]), [hits, setHits] = useState<Record<string, unknown>[]>([])
-  const [kb, setKb] = useState(''), [doc, setDoc] = useState(''), [filter, setFilter] = useState('all')
+  const [kb, setKb] = useState(''), [doc, setDoc] = useState(''), [docTitle, setDocTitle] = useState(''), [filter, setFilter] = useState('all')
   const [services, setServices] = useState<Record<string, unknown>[]>([])
   const [appsRefreshTrigger, setAppsRefreshTrigger] = useState(0)
   const [showSettings, setShowSettings] = useState(false)
@@ -1105,6 +1107,7 @@ export function Panel({ api, sessionId, requestedPage, navigationRevision, visib
   const pinDetail = state.pinnedScopeDetails?.[sessionId]
   const pin = pinDetail?.knowledgeBaseId ?? state.pinnedScopes?.[sessionId] ?? ''
   const epoch = useRef(0)
+  const openedKnowledgeRef = useRef('')
 
   const selectPage = useCallback((page: PanelKind) => {
     setShowSettings(false)
@@ -1119,6 +1122,36 @@ export function Panel({ api, sessionId, requestedPage, navigationRevision, visib
   useEffect(() => {
     if (requestedPage) selectPage(requestedPage)
   }, [requestedPage, navigationRevision, selectPage])
+
+  useEffect(() => {
+    if (!requestedKnowledge || !state.signedIn || !state.context) return
+    const key = `${navigationRevision}:${requestedKnowledge.knowledgeId}:${requestedKnowledge.tenantId ?? ''}:${requestedKnowledge.knowledgeBaseId ?? ''}`
+    if (openedKnowledgeRef.current === key) return
+    openedKnowledgeRef.current = key
+    selectPage('knowledge')
+    if (requestedKnowledge.tenantId && requestedKnowledge.knowledgeBaseId) {
+      setKb(`${requestedKnowledge.tenantId}::${requestedKnowledge.knowledgeBaseId}`)
+    }
+    const contextId = state.context.contextId
+    const version = epoch.current
+    void run(async () => {
+      const result = JSON.parse(await api.readKnowledgeDocument(
+        sessionId,
+        requestedKnowledge.knowledgeId,
+        contextId,
+        requestedKnowledge.tenantId ?? '',
+      )) as { title?: unknown; data?: { title?: unknown; content?: unknown } }
+      if (version !== epoch.current) return
+      const content = typeof result.data?.content === 'string' ? result.data.content : ''
+      const title = typeof result.data?.title === 'string'
+        ? result.data.title
+        : typeof result.title === 'string'
+          ? result.title
+          : ''
+      setDocTitle(title)
+      setDoc(content)
+    })
+  }, [requestedKnowledge, navigationRevision, state.signedIn, state.context, sessionId, api, selectPage, run])
 
   const run = useCallback(async (action: () => Promise<void>) => {
     const version = epoch.current
@@ -1484,7 +1517,10 @@ export function Panel({ api, sessionId, requestedPage, navigationRevision, visib
                     onClick={action(async () => {
                       const version = epoch.current
                       const result = JSON.parse(await api.readKnowledgeDocument(sessionId, String(hit.knowledge_id), context.contextId, hitTenant))
-                      if (version === epoch.current) setDoc(result.data?.content ?? '')
+                      if (version === epoch.current) {
+                        setDocTitle(typeof hit.title === 'string' ? hit.title : '')
+                        setDoc(result.data?.content ?? '')
+                      }
                     })}
                   >
                     📖 {String(hit.title ?? hit.knowledge_id)}
@@ -1506,8 +1542,8 @@ export function Panel({ api, sessionId, requestedPage, navigationRevision, visib
         {doc && (
           <div className="doc-box" style={{ marginTop: 0, marginBottom: 14 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-              <strong>{t("panel.documentContent")}</strong>
-              <button onClick={() => setDoc('')}>{t("panel.close")}</button>
+              <strong>{docTitle || t("panel.documentContent")}</strong>
+              <button onClick={() => { setDoc(''); setDocTitle('') }}>{t("panel.close")}</button>
             </div>
             <Markdown>{doc}</Markdown>
           </div>

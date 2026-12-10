@@ -100,6 +100,7 @@ export class EnterprisePromptCache {
     const lines = [
       `当前已登录 OPC 企业平台（用户：${userLabel}）。`,
       '当用户的问题涉及公司内部制度、文档、需求、项目、审批或业务数据时，即使用户没有使用 @ 引用，也请主动优先调用 opc_knowledge_* 或 opc_mcp_* 工具查证，不要直接回答“无法访问企业系统”。',
+      '引用企业知识库文档作为参考时，若工具返回包含 reference_url，请原样使用该 reference_url 输出可点击的 Markdown 链接 [文档标题](reference_url)，不要自行编造链接。',
     ]
     if (this.#mcpTotal > 0) {
       const summary = this.#mcpItems
