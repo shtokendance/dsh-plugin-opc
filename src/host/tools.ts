@@ -8,6 +8,45 @@ import { contextId, OpcError } from './context.ts'
 import { KnowledgeToolFailures } from './knowledge-tool-failures.ts'
 import { resolveMcpTarget } from './mcp-target.ts'
 
+export function formatKnowledgeSearchOutput(
+  result: unknown,
+  maxItemContentChars = 2000,
+  maxTotalChars = 24_000,
+): string {
+  const enriched = attachKnowledgeSearchReferenceUrls(result)
+  if (!enriched || typeof enriched !== 'object' || Array.isArray(enriched)) {
+    return JSON.stringify(enriched) ?? 'null'
+  }
+  const record = enriched as Record<string, unknown>
+  if (!Array.isArray(record.results)) {
+    return JSON.stringify(record) ?? 'null'
+  }
+  const rawResults = record.results
+  const trimHits = (limit: number) => rawResults.map((hit) => {
+    if (!hit || typeof hit !== 'object' || Array.isArray(hit)) return hit
+    const item = { ...(hit as Record<string, unknown>) }
+    for (const field of ['content', 'snippet'] as const) {
+      if (typeof item[field] === 'string' && (item[field] as string).length > limit) {
+        item[field] = `${(item[field] as string).slice(0, limit)}…`
+      }
+    }
+    return item
+  })
+  let candidate: Record<string, unknown> = { ...record, total: rawResults.length, results: trimHits(maxItemContentChars) }
+  let serialized = JSON.stringify(candidate)
+  if (serialized.length <= maxTotalChars) return serialized
+  candidate = { ...record, total: rawResults.length, truncated: true, results: trimHits(Math.min(400, maxItemContentChars)) }
+  serialized = JSON.stringify(candidate)
+  if (serialized.length <= maxTotalChars) return serialized
+  const shrunk = candidate.results as unknown[]
+  while (shrunk.length > 1) {
+    shrunk.pop()
+    serialized = JSON.stringify(candidate)
+    if (serialized.length <= maxTotalChars) return serialized
+  }
+  return serialized
+}
+
 export function formatMcpInvokeOutput(result: unknown, maxChars = 24_000): string {
   const serialized = JSON.stringify(result) ?? 'null'
   if (serialized.length <= maxChars) return serialized
@@ -139,12 +178,15 @@ export function registerTools(ctx: Context, core: OpcCore): void {
     },
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'opc_knowledge_search', description: '检索企业知识库；支持单轮 @ 多个知识库联合检索，也支持跨轮沿用最近 @ 的知识库；knowledge_base_id 支持传中文名。再用 opc_knowledge_read 读取命中正文并注明文档名；引用参考文档时使用返回中的 reference_url 写成 [文档标题](reference_url)，不要自行编造链接。',
+    name: 'opc_knowledge_search', description: '检索企业知识库；返回 JSON 字符串 {"results":[...],"total":N,"knowledge_base_id":"...","tenant_id":"..."}。当本轮已 @ 知识库时，省略 space 和 knowledge_base_id 仅传 query 即可，不要跨库试探；无结果时最多换 1～2 组关键词，不要等待或重复重试。命中后请用 opc_knowledge_read 读取正文，引用时使用 reference_url 写成 [文档标题](reference_url)。',
     parameters: { query: { type: 'string', required: true }, space: { type: 'string' }, knowledge_base_id: { type: 'string' } },
     output,
     async execute(args, exec) {
-      const result = await knowledge(exec, '知识库搜索', (session, turn, implicitCarryover) => core.search(session, turn, args.query, args.space, args.knowledge_base_id, implicitCarryover ? { allowFallbackAllSpaces: true } : undefined), args.knowledge_base_id, args.space)
-      return JSON.stringify(attachKnowledgeSearchReferenceUrls(result))
+      const result = await knowledge(exec, '知识库搜索', (session, turn, implicitCarryover) => {
+        failures.guardSearch(exec.agent!, turn, args.query, args.space, args.knowledge_base_id)
+        return core.search(session, turn, args.query, args.space, args.knowledge_base_id, implicitCarryover ? { allowFallbackAllSpaces: true } : undefined)
+      }, args.knowledge_base_id, args.space)
+      return formatKnowledgeSearchOutput(result)
     },
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
