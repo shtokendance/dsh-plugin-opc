@@ -23,7 +23,7 @@ export class OpcCore extends EventEmitter {
       await this.installer.remove(context, catalog, tenant); this.emit('skills-changed')
     })
     this.scopes = new KnowledgeScopes(auth.contexts)
-    this.mcp = new McpBridge(auth)
+    this.mcp = new McpBridge(auth, undefined, () => this.listMcpServices())
     let epoch = auth.contexts.epoch
     auth.on('change', () => {
       if (epoch !== auth.contexts.epoch) { epoch = auth.contexts.epoch; this.scopes.clear(); this.#mcpServiceTenants.clear(); this.#mcpServiceNames.clear(); this.#mcpServicesCache = undefined; this.emit('skills-changed') }
@@ -62,7 +62,7 @@ export class OpcCore extends EventEmitter {
       return this.#mcpServicesCache.payload
     }
     const spaceNames = new Map((captured.context.spacesDetail ?? []).map(item => [item.id, item.name]))
-    const body = await this.request('/integration/v1/mcp/services?include_schema=true&all_spaces=true')
+    const body = await this.request('/integration/v1/mcp/services?include_schema=true&all_spaces=true&include_connection=true')
     captured.assertCurrent()
     const data = body.data as { services?: Record<string, unknown>[] } | undefined
     const rawServices = Array.isArray(data?.services) ? data.services : Array.isArray(body.services) ? (body.services as Record<string, unknown>[]) : []
@@ -72,7 +72,7 @@ export class OpcCore extends EventEmitter {
       const collected: Record<string, unknown>[] = []
       for (const tenant of captured.context.spaces) {
         try {
-          const perTenant = await this.request(`/integration/v1/mcp/services?include_schema=true&tenant=${encodeURIComponent(tenant)}`)
+          const perTenant = await this.request(`/integration/v1/mcp/services?include_schema=true&include_connection=true&tenant=${encodeURIComponent(tenant)}`)
           captured.assertCurrent()
           const perData = perTenant.data as { services?: Record<string, unknown>[] } | undefined
           const list = Array.isArray(perData?.services) ? perData.services : []
