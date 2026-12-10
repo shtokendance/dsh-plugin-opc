@@ -260,7 +260,7 @@ function initialize(config) {
   console.log('初始化完成。可使用 --check 检查下次发布。')
 }
 
-function publicationTag(config, version, commit) {
+function publicationTag(config, version, commit, { alreadyPublished = false } = {}) {
   if (!config.gitTag) return
   const tag = config.gitTag === 'auto' ? `v${version}` : config.gitTag
   const ref = `refs/tags/${tag}`
@@ -272,7 +272,15 @@ function publicationTag(config, version, commit) {
   const refs = git('ls-remote', config.remote, ref, `${ref}^{}`).split(/\r?\n/u).map(line => line.split('\t'))
   const remote = refs.find(([, path]) => path === `${ref}^{}`)?.[0] ?? refs.find(([, path]) => path === ref)?.[0]
   const existsLocally = git('for-each-ref', '--format=%(refname)', ref).split(/\r?\n/u).includes(ref)
-  if ((remote && remote !== commit) || (existsLocally && git('rev-parse', `${ref}^{commit}`) !== commit)) {
+  let expected = commit
+  if (alreadyPublished && remote && remote !== commit) {
+    try {
+      git('merge-base', '--is-ancestor', remote, commit)
+      const manifest = JSON.parse(git('show', `${remote}:package.json`))
+      if (manifest.name === name && manifest.version === version) expected = remote
+    } catch {}
+  }
+  if ((remote && remote !== expected) || (existsLocally && git('rev-parse', `${ref}^{commit}`) !== expected)) {
     throw new Error(`Git Tag ${tag} 已存在并指向其他提交。`)
   }
   return { tag, ref, remote, existsLocally }
@@ -353,8 +361,8 @@ async function main() {
     if (manifest.version === version && tagged === version) {
       console.log(`${name}@${version} 已是 npm ${config.npmTag}。`)
       if (config.gitTag) {
-        publicationTag(config, version, head)
-        if (mode !== 'check') {
+        const tag = publicationTag(config, version, head, { alreadyPublished: true })
+        if (mode !== 'check' && !tag?.remote) {
           await verifyPublished(config, version, pack(config, version).integrity)
           syncRelease(config, version, head, head)
         }
