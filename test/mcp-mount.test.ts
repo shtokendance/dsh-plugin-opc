@@ -21,7 +21,7 @@ test('mounted transport gates callers, forwards through policy, and disappears o
     return Response.json({ data: { invocation_id: 'inv', status: 'succeeded', result: { answer: 42 } } })
   }), { read: async () => grant, write: async () => {}, delete: async () => {} }, async () => {})
   await auth.restore()
-  let registration: { url: string; headers: Record<string, string> } | undefined
+  let registration: { toolCallTimeoutMs: number; url: string; headers: Record<string, string> } | undefined
   const mounts = new ManagedMcpMounts(new OpcCore(auth, home), (name, entry) => { assert.match(name, /^[A-Za-z0-9_-]{1,32}$/); registration = entry; return () => { disposals++ } }, async () => { approvals++; return 'allowed-once' })
   try {
     const ctx = contextId(auth.contexts.capture().context)
@@ -29,6 +29,7 @@ test('mounted transport gates callers, forwards through policy, and disappears o
     await mounts.mount('long-enterprise-service-identifier-for-native-manager', ctx)
     assert.deepEqual(mounts.list(), ['long-enterprise-service-identifier-for-native-manager'])
     assert.ok(registration)
+    assert.equal(registration.toolCallTimeoutMs, 2_147_483_647)
     assert.equal(JSON.stringify(registration).includes('enterprise-secret'), false)
     const rpc = async (method: string, params = {}) => {
       const response = await fetch(registration!.url, { method: 'POST', headers: { ...registration!.headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })
