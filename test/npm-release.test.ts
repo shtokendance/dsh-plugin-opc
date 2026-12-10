@@ -139,3 +139,24 @@ test('rerunning during registry processing resumes without uploading twice', t =
   assert.equal(f.published(), '0.1.85')
   assert.equal(f.git('tag', '--list'), 'v0.1.85')
 })
+
+test('an already-published version keeps its tag after release moves forward', t => {
+  const f = releaseFixture(t)
+  assert.equal(f.release().status, 0)
+  const tag = f.git('ls-remote', 'origin', 'refs/tags/v0.1.85^{}')
+  f.git('commit', '--allow-empty', '-m', 'Follow-up on release')
+  f.git('push', 'origin', 'release')
+  const result = f.release()
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(f.published(), '0.1.85')
+  assert.equal(f.git('ls-remote', 'origin', 'refs/tags/v0.1.85^{}'), tag)
+})
+
+test('an unrelated local tag still blocks a rerun', t => {
+  const f = releaseFixture(t)
+  assert.equal(f.release().status, 0)
+  f.git('tag', '-f', 'v0.1.85', f.stable)
+  const result = f.release()
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /已存在并指向其他提交/u)
+})
