@@ -1119,46 +1119,16 @@ export function Panel({ api, sessionId, requestedPage, requestedKnowledge, navig
     selectPage(page)
   }, [prepareAnalysisNavigation, selectPage, sessionId])
 
-  useEffect(() => {
-    if (requestedPage) selectPage(requestedPage)
-  }, [requestedPage, navigationRevision, selectPage])
-
-  useEffect(() => {
-    if (!requestedKnowledge || !state.signedIn || !state.context) return
-    const key = `${navigationRevision}:${requestedKnowledge.knowledgeId}:${requestedKnowledge.tenantId ?? ''}:${requestedKnowledge.knowledgeBaseId ?? ''}`
-    if (openedKnowledgeRef.current === key) return
-    openedKnowledgeRef.current = key
-    selectPage('knowledge')
-    if (requestedKnowledge.tenantId && requestedKnowledge.knowledgeBaseId) {
-      setKb(`${requestedKnowledge.tenantId}::${requestedKnowledge.knowledgeBaseId}`)
-    }
-    const contextId = state.context.contextId
-    const version = epoch.current
-    void run(async () => {
-      const result = JSON.parse(await api.readKnowledgeDocument(
-        sessionId,
-        requestedKnowledge.knowledgeId,
-        contextId,
-        requestedKnowledge.tenantId ?? '',
-      )) as { title?: unknown; data?: { title?: unknown; content?: unknown } }
-      if (version !== epoch.current) return
-      const content = typeof result.data?.content === 'string' ? result.data.content : ''
-      const title = typeof result.data?.title === 'string'
-        ? result.data.title
-        : typeof result.title === 'string'
-          ? result.title
-          : ''
-      setDocTitle(title)
-      setDoc(content)
-    })
-  }, [requestedKnowledge, navigationRevision, state.signedIn, state.context, sessionId, api, selectPage, run])
-
   const run = useCallback(async (action: () => Promise<void>) => {
     const version = epoch.current
     setBusy(true); setError('')
     try { await action() } catch (e) { if (version === epoch.current) setError(e instanceof Error ? e.message : t("panel.operationFailedPleaseRetry")) }
     finally { if (version === epoch.current) setBusy(false) }
   }, [t])
+
+  useEffect(() => {
+    if (requestedPage) selectPage(requestedPage)
+  }, [requestedPage, navigationRevision, selectPage])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -1200,9 +1170,42 @@ export function Panel({ api, sessionId, requestedPage, requestedKnowledge, navig
   }, [api, kind, q])
 
   useEffect(() => {
-    epoch.current++; setItems([]); setKnowledgeFilter('all'); setIncludesSharedKnowledge(null); setHits([]); setDoc(''); setServices([]); setKb(''); setDocQuery(''); setHasSearchedDoc(false); setMcpSearch(''); setMcpFilter('all'); setSelectedMcpServiceKey(null); setListPage(1); setFilter('all'); setBusy(false); setError('')
+    epoch.current++; setItems([]); setKnowledgeFilter('all'); setIncludesSharedKnowledge(null); setHits([]); setDoc(''); setDocTitle(''); setServices([]); setKb(''); setDocQuery(''); setHasSearchedDoc(false); setMcpSearch(''); setMcpFilter('all'); setSelectedMcpServiceKey(null); setListPage(1); setFilter('all'); setBusy(false); setError('')
     if (state.signedIn) void run(load)
   }, [state.context?.contextId, sessionId, kind])
+
+  useEffect(() => {
+    if (!requestedKnowledge || !state.signedIn || !state.context) return
+    const key = `${navigationRevision}:${requestedKnowledge.knowledgeId}:${requestedKnowledge.tenantId ?? ''}:${requestedKnowledge.knowledgeBaseId ?? ''}`
+    if (openedKnowledgeRef.current === key) return
+    if (kind !== 'knowledge') {
+      selectPage('knowledge')
+      return
+    }
+    openedKnowledgeRef.current = key
+    if (requestedKnowledge.tenantId && requestedKnowledge.knowledgeBaseId) {
+      setKb(`${requestedKnowledge.tenantId}::${requestedKnowledge.knowledgeBaseId}`)
+    }
+    const contextId = state.context.contextId
+    const version = epoch.current
+    void run(async () => {
+      const result = JSON.parse(await api.readKnowledgeDocument(
+        sessionId,
+        requestedKnowledge.knowledgeId,
+        contextId,
+        requestedKnowledge.tenantId ?? '',
+      )) as { title?: unknown; data?: { title?: unknown; content?: unknown } }
+      if (version !== epoch.current) return
+      const content = typeof result.data?.content === 'string' ? result.data.content : ''
+      const title = typeof result.data?.title === 'string'
+        ? result.data.title
+        : typeof result.title === 'string'
+          ? result.title
+          : ''
+      setDocTitle(title)
+      setDoc(content)
+    })
+  }, [requestedKnowledge, navigationRevision, state.signedIn, state.context, sessionId, kind, api, selectPage, run])
 
   useEffect(() => {
     if (state.signedIn && kind === 'apps') {

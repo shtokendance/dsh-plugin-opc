@@ -33,6 +33,10 @@ import { AppDeliveryConfig } from './AppDeliveryConfig.tsx'
 import { AppDeliveryReview } from './AppDeliveryReview.tsx'
 import type { PrepareAnalysisNavigation } from './app-analysis-navigation.tsx'
 import { AppIcon } from './AppIcon.tsx'
+
+export function isValidEnvKey(key: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(key)
+}
 import { toAppSlug } from './appSlug.ts'
 import { appsCss } from './appsStyles.ts'
 import { DEFAULT_PAGE_SIZE, Pagination, paginateItems, paginationStyles } from './Pagination.tsx'

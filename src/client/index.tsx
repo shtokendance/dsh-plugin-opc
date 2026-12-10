@@ -179,7 +179,7 @@ function registerPanels(ctx: Context): void {
   }
   const prepareAnalysisNavigation = registerAnalysisNavigation(ctx, api)
   ctx.effect(() => {
-    if (typeof window === 'undefined') return () => {}
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return () => {}
     const onOpenLink = (event: Event) => {
       const detail = (event as CustomEvent<{ url?: unknown; sessionId?: unknown }>).detail
       if (!detail || typeof detail.url !== 'string') return
