@@ -226,3 +226,31 @@ test('unified MCP auto-mounts services from all spaces and routes invoke to each
     await fixture.close()
   }
 })
+
+test('knowledge search and read resolve display space names and shared source tenants without SPACE_FORBIDDEN', async () => {
+  const fixture = await setupMultiSpace()
+  try {
+    const { core, calls } = fixture
+    core.scopes.begin('s-space', 't1')
+
+    for (const spaceArg of ['财务空间', '1003', '产品空间']) {
+      calls.length = 0
+      const res = await core.search('s-space', 't1', '报销', spaceArg, 'kb-ext')
+      assert.equal((res.results as unknown[]).length, 1)
+      const searchCall = calls.find(c => c.url.endsWith('/knowledge/search'))
+      assert.equal((searchCall?.body as { tenant_id?: string } | undefined)?.tenant_id, '1002')
+    }
+
+    for (const spaceArg of ['产品空间', '财务空间', '1003']) {
+      const doc = await core.read('s-space', 't1', 'doc-ext', spaceArg)
+      assert.equal((doc.data as { content?: string }).content, '财务制度正文')
+    }
+
+    await assert.rejects(
+      core.read('s-space', 't1', 'doc-unknown', '9999'),
+      (err: unknown) => (err as { code?: string }).code === 'SPACE_FORBIDDEN',
+    )
+  } finally {
+    await fixture.close()
+  }
+})

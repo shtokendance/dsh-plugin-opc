@@ -166,7 +166,7 @@ export function registerTools(ctx: Context, core: OpcCore): void {
       const knowledge_bases = items
         .filter(item => {
           if (!q) return true
-          return [item.name, item.tenant_name, item.knowledge_base_id].filter((v): v is string => typeof v === 'string').join(' ').toLowerCase().includes(q)
+          return [item.name, item.tenant_name, item.source_tenant_name, item.knowledge_base_id].filter((v): v is string => typeof v === 'string').join(' ').toLowerCase().includes(q)
         })
         .map(item => ({
           knowledge_base_id: item.knowledge_base_id,
@@ -194,8 +194,8 @@ export function registerTools(ctx: Context, core: OpcCore): void {
     },
   })))
   ctx.effect(() => ctx.tools.register(defineTool({
-    name: 'opc_knowledge_read', description: '读取企业知识文档；必须先调用 opc_knowledge_search 检索并传入命中结果里的文档 knowledge_id，不能传入知识库 ID。引用该文档作为参考时，请使用返回结果中的 reference_url 写成 [文档标题](reference_url)，不要自行编造其他 URL。',
-    parameters: { knowledge_id: { type: 'string', required: true }, space: { type: 'string' } }, output,
+    name: 'opc_knowledge_read', description: '读取企业知识文档；必须先调用 opc_knowledge_search 检索并传入命中结果里的文档 knowledge_id，不能传入知识库 ID。读取命中文档时通常应省略 space，不要传入中文空间名或共享来源空间 source_tenant。引用该文档作为参考时，请使用返回结果中的 reference_url 写成 [文档标题](reference_url)，不要自行编造其他 URL。',
+    parameters: { knowledge_id: { type: 'string', required: true }, space: { type: 'string', description: '可选空间 ID；读取检索命中文档时建议省略。' } }, output,
     async execute(args, exec) {
       const result = await knowledge(exec, '知识库正文读取', (session, turn) => core.read(session, turn, args.knowledge_id, args.space))
       return JSON.stringify(attachKnowledgeReadReferenceUrl(result, args.knowledge_id, args.space))
