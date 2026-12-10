@@ -182,11 +182,15 @@ export function registerTools(ctx: Context, core: OpcCore): void {
     parameters: { query: { type: 'string', required: true }, space: { type: 'string' }, knowledge_base_id: { type: 'string' } },
     output,
     async execute(args, exec) {
-      const result = await knowledge(exec, '知识库搜索', (session, turn, implicitCarryover) => {
+      return knowledge(exec, '知识库搜索', async (session, turn, implicitCarryover) => {
+        const cached = failures.cachedSearch(exec.agent!, turn, args.query, args.space, args.knowledge_base_id)
+        if (cached !== undefined) return cached
         failures.guardSearch(exec.agent!, turn, args.query, args.space, args.knowledge_base_id)
-        return core.search(session, turn, args.query, args.space, args.knowledge_base_id, implicitCarryover ? { allowFallbackAllSpaces: true } : undefined)
+        const result = await core.search(session, turn, args.query, args.space, args.knowledge_base_id, implicitCarryover ? { allowFallbackAllSpaces: true } : undefined)
+        const formatted = formatKnowledgeSearchOutput(result)
+        failures.recordSearchResult(exec.agent!, turn, args.query, args.space, args.knowledge_base_id, formatted)
+        return formatted
       }, args.knowledge_base_id, args.space)
-      return formatKnowledgeSearchOutput(result)
     },
   })))
   ctx.effect(() => ctx.tools.register(defineTool({

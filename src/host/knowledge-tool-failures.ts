@@ -10,7 +10,6 @@ const reasons: Readonly<Record<string, string>> = {
   SYSTEM_ADMIN_ACCOUNT_UNSUPPORTED: '当前账号无法通过 OPC 访问工作空间资源',
   SPACE_FORBIDDEN: '当前账号无权读取该工作空间的知识库',
   SCOPE_MISMATCH: '请求超出本轮指定的知识库或文档范围',
-  DUPLICATE_SEARCH: '本轮已执行过相同条件的知识库检索，请直接复用已有结果或更换不同关键词，不要等待或重复重试。',
   SEARCH_LIMIT_EXCEEDED: '本轮知识库检索已达到次数上限，请停止继续搜索或等待重试，直接基于已获取信息作答或向用户说明未找到相关内容。',
   RESOURCE_NOT_ACCESSIBLE: '文档或知识库不存在，或当前账号没有读取权限',
   RESOURCE_AUTHORIZATION_FAILED: '平台未能完成知识库权限校验，请联系平台管理员',
@@ -28,27 +27,54 @@ const reasons: Readonly<Record<string, string>> = {
 
 export class KnowledgeToolFailures {
   readonly #failures = new WeakMap<object, { turn: string; error: OpcError }>()
-  readonly #turnStats = new WeakMap<object, { turn: string; searchCount: number; seenSearches: Set<string>; scopeMismatchCount: number }>()
+  readonly #turnStats = new WeakMap<object, { turn: string; searchCount: number; searchCache: Map<string, string>; scopeMismatchCount: number }>()
 
   private statsOf(agent: object, turn: string) {
     const existing = this.#turnStats.get(agent)
     if (existing?.turn === turn) return existing
-    const next = { turn, searchCount: 0, seenSearches: new Set<string>(), scopeMismatchCount: 0 }
+    const next = { turn, searchCount: 0, searchCache: new Map<string, string>(), scopeMismatchCount: 0 }
     this.#turnStats.set(agent, next)
     return next
   }
 
-  guardSearch(agent: object, turn: string, query: string, space?: string, knowledgeBaseId?: string, maxPerTurn = 12): void {
-    const stats = this.statsOf(agent, turn)
-    const key = `${query.trim().toLowerCase()}\0${(space ?? '').trim().toLowerCase()}\0${(knowledgeBaseId ?? '').trim().toLowerCase()}`
-    if (stats.seenSearches.has(key)) {
-      throw new OpcError('DUPLICATE_SEARCH', reasons.DUPLICATE_SEARCH)
+  private searchKey(query: string, space?: string, knowledgeBaseId?: string): string {
+    return `${query.trim().toLowerCase()}\0${(space ?? '').trim().toLowerCase()}\0${(knowledgeBaseId ?? '').trim().toLowerCase()}`
+  }
+
+  cachedSearch(agent: object, turn: string, query: string, space?: string, knowledgeBaseId?: string): string | undefined {
+    const cached = this.statsOf(agent, turn).searchCache.get(this.searchKey(query, space, knowledgeBaseId))
+    if (cached === undefined) return undefined
+    try {
+      const parsed = JSON.parse(cached) as unknown
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return JSON.stringify({
+          ...(parsed as Record<string, unknown>),
+          duplicate: true,
+          hint: '本轮已执行过相同条件的知识库检索，已返回缓存结果，请直接复用或更换不同关键词，不要重复重试。',
+        })
+      }
+    } catch {
     }
+    return cached
+  }
+
+  recordSearchResult(
+    agent: object,
+    turn: string,
+    query: string,
+    space: string | undefined,
+    knowledgeBaseId: string | undefined,
+    formatted: string,
+  ): void {
+    this.statsOf(agent, turn).searchCache.set(this.searchKey(query, space, knowledgeBaseId), formatted)
+  }
+
+  guardSearch(agent: object, turn: string, _query: string, _space?: string, _knowledgeBaseId?: string, maxPerTurn = 12): void {
+    const stats = this.statsOf(agent, turn)
     if (stats.searchCount >= maxPerTurn) {
       throw new OpcError('SEARCH_LIMIT_EXCEEDED', reasons.SEARCH_LIMIT_EXCEEDED)
     }
     stats.searchCount += 1
-    stats.seenSearches.add(key)
   }
 
   assertActive(agent: object, turn: string): void {
@@ -85,7 +111,7 @@ export class KnowledgeToolFailures {
         }
       }
       const failure = new OpcError(code, `${action}失败：${detail}（${details.join('，')}）`, requestId, retries)
-      if (code === 'SCOPE_MISMATCH' || code === 'RESOURCE_NOT_ACCESSIBLE' || code === 'SPACE_FORBIDDEN' || code === 'DUPLICATE_SEARCH' || code === 'SEARCH_LIMIT_EXCEEDED') throw failure
+      if (code === 'SCOPE_MISMATCH' || code === 'RESOURCE_NOT_ACCESSIBLE' || code === 'SPACE_FORBIDDEN' || code === 'SEARCH_LIMIT_EXCEEDED') throw failure
       this.#failures.set(agent, { turn, error: failure })
       throw failure
     }
